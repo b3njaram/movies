@@ -10,6 +10,7 @@ export function streamFfmpeg(res,{command='ffmpeg',args,release,onHeartbeat=()=>
   const complete=(reason,kill=false)=>{
     if(finished)return;
     finished=true;clear();
+    if(reason&&reason!=='Playback connection closed.')console.warn('[media-stream]',reason);
     if(kill&&child){child.kill('SIGKILL');child.stdout?.destroy();child.stderr?.destroy();}
     releaseOnce();
     if(res.destroyed||res.writableEnded)return;
