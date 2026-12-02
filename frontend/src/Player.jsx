@@ -457,9 +457,22 @@ export default function Player({ spec, onClose, onNext }) {
           setFixInfo(info);setFixTrack(info.defaultTrack??0);
           if(info.duration)setDuration(info.duration);
           if(info.canFix && (fixExplicitRef.current || !['.mp4','.m4v','.mov'].includes(info.container) || info.needsFix)){
-            repairTriedRef.current=true;resumedRef.current=true;setFixOffset(Math.floor(resumeAtRef.current));setFixOn(true);
+            repairTriedRef.current=true;
+            setMessage('Preparing seekable MP4 for playback…');
+            // Preparation is a separate request, never a long-lived media response.
+            const endpoint=`/api/library/compatible/${encodeURIComponent(spec.localId)}`;
+            const deadline=Date.now()+20*60*1000;
+            while(!cancelled){
+              const result=await api(endpoint,{method:'POST',body:{}});
+              if(cancelled)return;
+              if(result.status==='ready'){data.streamUrl=`${BASE}${endpoint}`;break;}
+              if(result.status==='failed')throw new Error(result.error||'MP4 preparation failed.');
+              if(Date.now()>deadline)throw new Error('MP4 preparation is taking too long.');
+              await new Promise(r=>setTimeout(r,2000));
+            }
+            if(cancelled)return;
           }
-        }catch(e){if(cancelled)return;notify(`Media probe unavailable: ${e.message}`);}
+        }catch(e){if(cancelled)return;streamRef.current=data;setStream(data);setErrorText(e.message);setPhase('error');return;}
         streamRef.current=data;
         setStream(data);setSubtitleFiles([]);setPhase('ready');setMessage('Buffering saved video…');
         return;
@@ -1176,6 +1189,7 @@ export default function Player({ spec, onClose, onNext }) {
     }
     if (failCurrent('Your browser could not decode this file')) return; // moved on to the next source
     if (currentLinkRef.current && !playedRef.current) markAttempt(currentLinkRef.current, { status: 'failed', reason: 'Your browser could not decode this file' });
+    console.warn('[StreamHub playback]',{code,message:videoRef.current?.error?.message,mode:convertRef.current?'conversion':fixOnRef.current?'repair':'direct'});
     setPhase('error');
     setErrorText(
       code === 3 || code === 4

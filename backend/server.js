@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import {streamFfmpeg} from './ffmpeg-stream.js';
+import {compatibleFile,prepareCompatible,removeCompatible} from './saved-mp4.js';
 import {castSecret,signCastToken,verifyCastToken,castSupportedPath} from './cast-token.js';
 import {db} from './db.js';
 import {getPushPublicKey,savePushSubscription,deletePushSubscription,startPushDelivery} from './push.js';
@@ -1022,7 +1023,7 @@ app.post('/api/downloads/queue/:id',withProfile,(req,res)=>{
   }else if(action==='resume' && ['paused','failed'].includes(job.status)){
     updateDownload(job.id,{status:'queued',error:null});wakeDownloads();
   }else if(action==='delete'){
-    updateDownload(job.id,{status:'paused'});cancelCurrent(job.id);removeJobFiles(job);deleteDownload(job.id);
+    updateDownload(job.id,{status:'paused'});cancelCurrent(job.id);removeJobFiles(job);removeCompatible(job.id);deleteDownload(job.id);
   }else return res.status(400).json({error:'This action is not available for this download.'});
   res.json({ok:true});
 });
@@ -1053,6 +1054,32 @@ app.get('/api/library/stream/:id',withActiveProfile,wrap(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   recordEvent('local_playback',req.profile.id);
   res.sendFile(file,{acceptRanges:true});
+}));
+// Safari's ordinary video element needs a seekable media resource. Generate
+// an independent fast-start MP4 once, then use Express's real byte ranges.
+app.post('/api/library/compatible/:id',withProfile,wrap(async(req,res)=>{
+  const job=getDownload(Number(req.params.id));
+  if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Saved video not found.');
+  if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
+  const file=localFileStatus(job);
+  if(!file)throw httpError(404,'Saved video file missing.');
+  if(compatibleFile(job.id,file))return res.json({status:'ready'});
+  const stat=fs.statSync(file),key=`library:${job.id}:${stat.size}:${stat.mtimeMs}`;
+  let info=probeCache.get(key)?.data;
+  if(!info){info=summarizeProbe(await runProbe(file));probeCache.set(key,{at:Date.now(),data:info});if(probeCache.size>200)probeCache.delete(probeCache.keys().next().value);}
+  if(!info.canFix)throw httpError(415,info.reason||'This video needs full conversion.');
+  const track=info.defaultTrack, audio=info.tracks[track];
+  res.json(prepareCompatible(job.id,file,{track,copyAudio:audio?.codec==='aac'&&audio.channels<=2}));
+}));
+app.get('/api/library/compatible/:id',withActiveProfile,wrap(async(req,res)=>{
+  const job=getDownload(Number(req.params.id));
+  if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Saved video not found.');
+  if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
+  const source=localFileStatus(job);
+  const file=source&&compatibleFile(job.id,source);
+  if(!file)throw httpError(404,'Compatible video is not ready.');
+  res.setHeader('Cache-Control','private, no-store');
+  res.type('video/mp4');res.sendFile(file,{acceptRanges:true});
 }));
 app.get('/api/video/convert',withActiveProfile,wrap(async(req,res)=>{
   const opts=convertOptions(req.query);
