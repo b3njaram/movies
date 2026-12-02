@@ -211,7 +211,7 @@ export default function Player({ spec, onClose, onNext }) {
     ? convertOn
       ? `${BASE}/api/video/convert?${stream.localId ? `libraryId=${stream.localId}` : `hash=${stream.hash}&index=${stream.fileIndex}`}&t=${Math.floor(convertOffset)}&height=${convertHeight}`
     : fixOn
-      ? `${BASE}/api/audiofix/stream?hash=${stream.hash}&index=${stream.fileIndex}&t=${Math.floor(fixOffset)}&a=${fixTrack}`
+      ? `${BASE}/api/audiofix/stream?${stream.localId ? `libraryId=${stream.localId}` : `hash=${stream.hash}&index=${stream.fileIndex}`}&t=${Math.floor(fixOffset)}&a=${fixTrack}`
       : stream.streamUrl
     : null;
 
@@ -404,6 +404,8 @@ export default function Player({ spec, onClose, onNext }) {
       setBuffering(true);
       setPickerOpen(false);
       setFixOn(false);
+      setFixInfo(null);
+      setDuration(0);
       setConvertOn(false);
       setConvertOffset(0);
       setFixOffset(0);
@@ -446,6 +448,16 @@ export default function Player({ spec, onClose, onNext }) {
         metaRef.current={contentKey,mediaType:spec.type,tmdbId:spec.tmdbId,season:spec.season,episode:spec.episode,
           title:spec.title,subtitle:spec.episodeTitle||null,year:spec.year,poster:spec.poster,backdrop:spec.backdrop,
           magnet:null,sizeLabel:null,indexer:'Local library'};
+        // Probe the actual saved file, not the advertised release name.
+        try {
+          const info=await api(`/api/audiofix/probe?libraryId=${encodeURIComponent(spec.localId)}`);
+          if(cancelled)return;
+          setFixInfo(info);setFixTrack(info.defaultTrack??0);
+          if(info.duration)setDuration(info.duration);
+          if(info.canFix && (fixExplicitRef.current || info.container==='.mkv' || info.needsFix)){
+            resumedRef.current=true;setFixOffset(Math.floor(resumeAtRef.current));setFixOn(true);
+          }
+        }catch(e){if(cancelled)return;notify(`Media probe unavailable: ${e.message}`);}
         streamRef.current=data;
         setStream(data);setSubtitleFiles([]);setPhase('ready');setMessage('Buffering saved video…');
         return;
@@ -562,12 +574,13 @@ export default function Player({ spec, onClose, onNext }) {
       // auto-fix is enabled; avoid an expensive ffprobe on every safe source.
       const advertisedAudio = src?.audio || data.release?.audio;
       const safeAdvertisedAudio = ['AAC', 'Opus', 'MP3'].includes(advertisedAudio);
-      if (explicit || (autoFixPref() && !safeAdvertisedAudio)) {
+      const needsContainerRepair = /\.mkv$/i.test(data.fileName || '');
+      if (explicit || needsContainerRepair || (autoFixPref() && !safeAdvertisedAudio) || data.release?.audioRisk || src?.audioRisk) {
         try {
           setMessage('Preparing audio fix…');
           info = await api(`/api/audiofix/probe?hash=${data.hash}&index=${data.fileIndex}`);
           if (cancelled) return;
-          useFix = info.canFix && (explicit || info.needsFix);
+          useFix = info.canFix && (explicit || needsContainerRepair || info.needsFix);
           if (explicit && !info.canFix) notify(info.reason);
         } catch (e) {
           if (cancelled) return;
@@ -682,7 +695,9 @@ export default function Player({ spec, onClose, onNext }) {
   useEffect(() => {
     if (phase !== 'ready' || !videoSrc) return undefined;
     const t = setTimeout(() => {
-      if (!playedRef.current) failCurrent('No picture arrived within 45 seconds');
+      if (!playedRef.current && (videoRef.current?.readyState || 0) < 2 && !failCurrent('No picture arrived within 45 seconds')) {
+        setPhase('error');setErrorText('Video preparation timed out. Retry or use compatible video.');
+      }
     }, STARTUP_TIMEOUT_MS);
     return () => clearTimeout(t);
   }, [phase, videoSrc, failCurrent]);
@@ -938,7 +953,7 @@ export default function Player({ spec, onClose, onNext }) {
 
   const toggleFix = useCallback(async () => {
     const s = streamRef.current;
-    if (fixBusy || !s || convertRef.current || s.localId) return;
+    if (fixBusy || !s || convertRef.current || (!s.localId && !s.hash)) return;
     const at = currentAbs();
 
     if (fixOnRef.current) {
@@ -958,7 +973,7 @@ export default function Player({ spec, onClose, onNext }) {
 
     setFixBusy(true);
     try {
-      const info = fixInfo || (await api(`/api/audiofix/probe?hash=${s.hash}&index=${s.fileIndex}`));
+      const info = fixInfo || (await api(`/api/audiofix/probe?${s.localId ? `libraryId=${s.localId}` : `hash=${s.hash}&index=${s.fileIndex}`}`));
       setFixInfo(info);
       if (!info.canFix) {
         notify(info.reason);
@@ -1292,7 +1307,7 @@ export default function Player({ spec, onClose, onNext }) {
               markAttempt(currentLinkRef.current, { status: 'playing', reason: '' });
               setNowPlaying(currentLinkRef.current);
             }
-            if (!playedRef.current) rememberSuccessfulSource(contentKey, attemptsRef.current.find(a => a.link === currentLinkRef.current)?.title);
+            if (!playedRef.current && currentLinkRef.current) rememberSuccessfulSource(contentKey, attemptsRef.current.find(a => a.link === currentLinkRef.current)?.title);
             playedRef.current = true;
             setPlaying(true);
             setBuffering(false);
@@ -1434,7 +1449,7 @@ export default function Player({ spec, onClose, onNext }) {
           </div>
         )}
 
-        {phase === 'ready' && !convertOn && !stream?.localId && (
+        {phase === 'ready' && !convertOn && (stream?.localId || stream?.hash) && (
           <button
             onClick={toggleFix}
             disabled={fixBusy}

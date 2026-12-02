@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import {streamFfmpeg} from './ffmpeg-stream.js';
 import { db } from './db.js';
 import {addNotification} from './engagement.js';
 import { bytesPerSecond, downloadName } from './advanced-rules.js';
@@ -183,16 +184,6 @@ export function convertVideo(req,res,{url,seconds,height}) {
     '-vf',`scale=-2:${height}:force_original_aspect_ratio=decrease`, '-maxrate',bitrate,'-bufsize',height===480?'2400k':'5000k',
     '-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-ac','2','-movflags','frag_keyframe+empty_moov+default_base_moof',
     '-f','mp4','pipe:1');
-  const proc=spawn(FFMPEG,args,{stdio:['ignore','pipe','pipe']});
-  let closed=false,started=false,stderr='';
-  const stop=()=>{if(closed)return;closed=true;converting=false;proc.kill('SIGKILL');};
-  proc.stdout.on('data',chunk=>{
-    if(closed)return;
-    if(!started){started=true;res.setHeader('Content-Type','video/mp4');res.setHeader('Cache-Control','no-store');res.setHeader('Accept-Ranges','none');res.setHeader('X-Accel-Buffering','no');}
-    if(!res.write(chunk)){proc.stdout.pause();res.once('drain',()=>proc.stdout.resume());}
-  });
-  proc.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-900);});
-  proc.on('error',e=>{if(!res.headersSent)res.status(503).json({error:e.message});else res.end();stop();});
-  proc.on('close',code=>{if(!closed){converting=false;if(!started&&!res.headersSent)res.status(502).json({error:'Conversion failed. The source may be unavailable.'});else res.end();closed=true;}});
-  res.on('close',stop);
+  streamFfmpeg(res,{command:FFMPEG,args,release:()=>{converting=false;}});
+
 }
