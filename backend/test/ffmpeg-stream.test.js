@@ -27,3 +27,8 @@ test('idle output is bounded',async()=>{
  const f=fixture();f.start({idleMs:10});f.child.stdout.write(Buffer.from('video'));await new Promise(r=>setTimeout(r,35));
  assert.equal(f.released,1);assert.equal(f.res.destroyed,true);
 });
+
+test('clean child exit releases capacity even if stdout close is delayed',()=>{
+ const f=fixture();f.start();f.res.write=()=>false;f.child.stdout.write(Buffer.from('video'));f.child.emit('exit',0);
+ assert.equal(f.released,1);f.res.destroyed=true;f.res.emit('close');f.child.emit('close',0);assert.equal(f.released,1);
+});

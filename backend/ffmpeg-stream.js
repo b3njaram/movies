@@ -4,13 +4,14 @@ import {spawn} from 'node:child_process';
 // Release exactly once, on exit/error or explicit teardown; never leave a
 // stalled HTTP connection holding a repair/conversion slot indefinitely.
 export function streamFfmpeg(res,{command='ffmpeg',args,release,onHeartbeat=()=>{},startupMs=25000,idleMs=120000,spawnProcess=spawn}){
-  let child,finished=false,started=false,stderr='',timer,heartbeat;
+  let child,finished=false,started=false,released=false,stderr='',timer,heartbeat;
+  const releaseOnce=()=>{if(!released){released=true;release();}};
   const clear=()=>{clearTimeout(timer);clearInterval(heartbeat);};
   const complete=(reason,kill=false)=>{
     if(finished)return;
     finished=true;clear();
     if(kill&&child){child.kill('SIGKILL');child.stdout?.destroy();child.stderr?.destroy();}
-    release();
+    releaseOnce();
     if(res.destroyed||res.writableEnded)return;
     if(!started&&!res.headersSent)res.status(502).json({error:reason||'Media conversion produced no video.'});
     else if(reason)res.destroy();
@@ -27,7 +28,7 @@ export function streamFfmpeg(res,{command='ffmpeg',args,release,onHeartbeat=()=>
   child.on('error',e=>complete(e.message,true));
   child.on('exit',(code)=>{ // output can still be buffered; let normal close flush it
     if(code!==0)complete(stderr.trim().split('\n').pop()||'Media conversion failed.',true);
-    else {clearInterval(heartbeat);if(!finished)arm(idleMs,'Media output did not finish.');}
+    else {releaseOnce();clearInterval(heartbeat);if(!finished)arm(idleMs,'Media output did not finish.');}
   });
   child.on('close',code=>complete(code===0?null:stderr.trim().split('\n').pop()||'Media conversion failed.'));
   child.stdout.on('data',chunk=>{

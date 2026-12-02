@@ -33,6 +33,9 @@ test('signed casting Range, push ownership, and auth guard', {timeout:45000},asy
   assert.equal((await fetch(base+'/api/push/public-key')).status,401);
   assert.equal((await fetch(base+'/api/cast/media/media/1?token=bogus')).status,403);
   const alice=await account('alice'),bob=await account('bob');
+  assert.equal((await fetch(base+'/api/audiofix/probe?libraryId=1')).status,401);
+  assert.equal((await alice.raw('/api/audiofix/probe?libraryId=999')).status,404);
+  assert.equal((await bob.raw('/api/audiofix/stream?libraryId=999')).status,404);
   assert.equal((await alice.json('/api/admin/local-media/scan','POST',{},alice.p)).status,200);
   const mediaId=(await alice.json('/api/local-media','GET',null,alice.p)).data.items[0].id;
   const token=await alice.json('/api/cast/session','POST',{kind:'media',id:mediaId},alice.p);

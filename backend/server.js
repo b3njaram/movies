@@ -1230,6 +1230,9 @@ app.get('/api/audiofix/stream', withActiveProfile, wrap(async (req, res) => {
   const start = Math.min(Math.max(parseFloat(req.query.t) || 0, 0), 172800);
   const track = Math.min(Math.max(parseInt(req.query.a, 10) || 0, 0), 31);
   if (activeFixes >= MAX_AUDIOFIX) throw httpError(503, 'Too many audio-fix streams are running. Close another player and try again.');
+  const cached=probeCache.get(input.key)?.data;
+  // Preserve AAC when the selected track is already compatible. Otherwise repair audio only.
+  const copyAudio=cached?.tracks?.[track]?.codec==='aac' && cached.tracks[track].channels<=2;
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
   if(!input.local)args.push('-rw_timeout','20000000','-reconnect','1','-reconnect_streamed','1','-reconnect_delay_max','5');
   // -noaccurate_seek keeps the copied video and the re-encoded audio starting at the same point.
@@ -1238,8 +1241,7 @@ app.get('/api/audiofix/stream', withActiveProfile, wrap(async (req, res) => {
     '-i', input.url,
     '-map', '0:v:0', '-map', `0:a:${track}?`, '-sn', '-dn',
     '-c:v', 'copy',
-    '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
-    '-af', 'aresample=async=1:first_pts=0',
+    ...(copyAudio?['-c:a','copy']:['-c:a','aac','-b:a','192k','-ac','2','-af','aresample=async=1:first_pts=0']),
     '-avoid_negative_ts', 'make_zero',
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
     '-f', 'mp4', 'pipe:1'

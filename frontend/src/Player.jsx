@@ -110,6 +110,7 @@ export default function Player({ spec, onClose, onNext }) {
   const lastAdvanceRef = useRef(Date.now());
   const lastAbsRef = useRef(0);
   const softRetryRef = useRef(0);
+  const repairTriedRef=useRef(false);
   const forcedRef = useRef(null);
 
   const [phase, setPhase] = useState('resolving'); // resolving | ready | error
@@ -392,6 +393,7 @@ export default function Player({ spec, onClose, onNext }) {
     lastAdvanceRef.current = Date.now();
     lastAbsRef.current = 0;
     softRetryRef.current = 0;
+    repairTriedRef.current=false;
     currentLinkRef.current = null;
     for (const a of attemptsRef.current) if (a.status === 'playing') a.status = 'switched';
     setAttempts(attemptsRef.current.map((x) => ({ ...x })));
@@ -454,8 +456,8 @@ export default function Player({ spec, onClose, onNext }) {
           if(cancelled)return;
           setFixInfo(info);setFixTrack(info.defaultTrack??0);
           if(info.duration)setDuration(info.duration);
-          if(info.canFix && (fixExplicitRef.current || info.container==='.mkv' || info.needsFix)){
-            resumedRef.current=true;setFixOffset(Math.floor(resumeAtRef.current));setFixOn(true);
+          if(info.canFix && (fixExplicitRef.current || !['.mp4','.m4v','.mov'].includes(info.container) || info.needsFix)){
+            repairTriedRef.current=true;resumedRef.current=true;setFixOffset(Math.floor(resumeAtRef.current));setFixOn(true);
           }
         }catch(e){if(cancelled)return;notify(`Media probe unavailable: ${e.message}`);}
         streamRef.current=data;
@@ -607,6 +609,7 @@ export default function Player({ spec, onClose, onNext }) {
       setFixInfo(info);
       setFixTrack(info?.defaultTrack ?? 0);
       if (useFix) {
+        repairTriedRef.current=true;
         // the stream itself starts at the resume point, so no in-video seek is needed
         resumedRef.current = true;
         setFixOffset(Math.floor(resumeAtRef.current));
@@ -1158,9 +1161,20 @@ export default function Player({ spec, onClose, onNext }) {
     else setTimeout(() => onClose(), 700);
   };
 
-  const onVideoError = () => {
-    if (failCurrent('Your browser could not decode this file')) return; // moved on to the next source
+  const onVideoError = async () => {
     const code = videoRef.current?.error?.code;
+    const s=streamRef.current;
+    // A decoder error is not a peer failure. Try a low-CPU MP4 repair once before abandoning a source.
+    if((code===3||code===4)&&s&&(s.localId||s.hash)&&!fixOnRef.current&&!convertRef.current&&!repairTriedRef.current){
+      repairTriedRef.current=true;setBuffering(true);setMessage('Preparing compatible playback…');
+      try{
+        const info=fixInfo||await api(`/api/audiofix/probe?${s.localId?`libraryId=${s.localId}`:`hash=${s.hash}&index=${s.fileIndex}`}`);
+        if(streamRef.current!==s)return;
+        setFixInfo(info);if(info.duration)setDuration(info.duration);
+        if(info.canFix){setFixTrack(info.defaultTrack??0);setFixOffset(Math.floor(Math.max(resumeAtRef.current,lastPos.current.t||0)));resumedRef.current=true;setFixOn(true);return;}
+      }catch(e){if(streamRef.current!==s)return;notify(`Media repair unavailable: ${e.message}`);}
+    }
+    if (failCurrent('Your browser could not decode this file')) return; // moved on to the next source
     if (currentLinkRef.current && !playedRef.current) markAttempt(currentLinkRef.current, { status: 'failed', reason: 'Your browser could not decode this file' });
     setPhase('error');
     setErrorText(
