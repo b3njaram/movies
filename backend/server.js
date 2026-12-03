@@ -1,4 +1,6 @@
 import { spawn } from 'child_process';
+import {streamFfmpeg} from './ffmpeg-stream.js';
+import {compatibleFile,prepareCompatible,removeCompatible} from './saved-mp4.js';
 import {castSecret,signCastToken,verifyCastToken,castSupportedPath} from './cast-token.js';
 import {db} from './db.js';
 import {getPushPublicKey,savePushSubscription,deletePushSubscription,startPushDelivery} from './push.js';
@@ -1021,7 +1023,7 @@ app.post('/api/downloads/queue/:id',withProfile,(req,res)=>{
   }else if(action==='resume' && ['paused','failed'].includes(job.status)){
     updateDownload(job.id,{status:'queued',error:null});wakeDownloads();
   }else if(action==='delete'){
-    updateDownload(job.id,{status:'paused'});cancelCurrent(job.id);removeJobFiles(job);deleteDownload(job.id);
+    updateDownload(job.id,{status:'paused'});cancelCurrent(job.id);removeJobFiles(job);removeCompatible(job.id);deleteDownload(job.id);
   }else return res.status(400).json({error:'This action is not available for this download.'});
   res.json({ok:true});
 });
@@ -1052,6 +1054,32 @@ app.get('/api/library/stream/:id',withActiveProfile,wrap(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   recordEvent('local_playback',req.profile.id);
   res.sendFile(file,{acceptRanges:true});
+}));
+// Safari's ordinary video element needs a seekable media resource. Generate
+// an independent fast-start MP4 once, then use Express's real byte ranges.
+app.post('/api/library/compatible/:id',withProfile,wrap(async(req,res)=>{
+  const job=getDownload(Number(req.params.id));
+  if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Saved video not found.');
+  if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
+  const file=localFileStatus(job);
+  if(!file)throw httpError(404,'Saved video file missing.');
+  if(compatibleFile(job.id,file))return res.json({status:'ready'});
+  const stat=fs.statSync(file),key=`library:${job.id}:${stat.size}:${stat.mtimeMs}`;
+  let info=probeCache.get(key)?.data;
+  if(!info){info=summarizeProbe(await runProbe(file));probeCache.set(key,{at:Date.now(),data:info});if(probeCache.size>200)probeCache.delete(probeCache.keys().next().value);}
+  if(!info.canFix)throw httpError(415,info.reason||'This video needs full conversion.');
+  const track=info.defaultTrack, audio=info.tracks[track];
+  res.json(prepareCompatible(job.id,file,{track,copyAudio:audio?.codec==='aac'&&audio.channels<=2}));
+}));
+app.get('/api/library/compatible/:id',withActiveProfile,wrap(async(req,res)=>{
+  const job=getDownload(Number(req.params.id));
+  if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Saved video not found.');
+  if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
+  const source=localFileStatus(job);
+  const file=source&&compatibleFile(job.id,source);
+  if(!file)throw httpError(404,'Compatible video is not ready.');
+  res.setHeader('Cache-Control','private, no-store');
+  res.type('video/mp4');res.sendFile(file,{acceptRanges:true});
 }));
 app.get('/api/video/convert',withActiveProfile,wrap(async(req,res)=>{
   const opts=convertOptions(req.query);
@@ -1197,87 +1225,59 @@ function summarizeProbe(info) {
   };
 }
 
-app.get('/api/audiofix/probe', withActiveProfile, requireGrantedFile, wrap(async (req, res) => {
-  const { hash, index } = fileRef(req);
+async function repairInput(req) {
+  if(req.query.libraryId !== undefined){
+    const job=getDownload(Number(req.query.libraryId));
+    if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Saved video not found.');
+    if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
+    const url=localFileStatus(job);
+    if(!url)throw httpError(404,'Saved video file missing.');
+    const stat=fs.statSync(url);
+    return {url,key:`library:${job.id}:${stat.size}:${stat.mtimeMs}`,local:true};
+  }
+  const {hash,index}=fileRef(req);
+  if(req.profile.maxAge<18&&!isGrantedHash(req.user.id,req.profile.id,hash))throw httpError(403,'Source not permitted.');
   touch(hash);
-  const key = `${hash}:${index}`;
+  return {url:torrentFileUrl(hash,index),key:`${hash}:${index}`,hash,local:false};
+}
+
+app.get('/api/audiofix/probe', withActiveProfile, wrap(async (req, res) => {
+  const {url,key,local}=await repairInput(req);
   let hit = probeCache.get(key);
   if (!hit || Date.now() - hit.at > 30 * 60 * 1000) {
-    hit = { at: Date.now(), data: summarizeProbe(await runProbe(torrentFileUrl(hash, index))) };
+    hit = { at: Date.now(), data: summarizeProbe(await runProbe(url)) };
     probeCache.set(key, hit);
     if (probeCache.size > 200) probeCache.delete(probeCache.keys().next().value);
   }
-  res.json(hit.data);
+  res.json({...hit.data, ...(local?{container:path.extname(url).toLowerCase()}: {})});
 }));
 
-app.get('/api/audiofix/stream', withActiveProfile, requireGrantedFile, wrap(async (req, res) => {
-  const { hash, index } = fileRef(req);
+app.get('/api/audiofix/stream', withActiveProfile, wrap(async (req, res) => {
+  const input=await repairInput(req);
   const start = Math.min(Math.max(parseFloat(req.query.t) || 0, 0), 172800);
   const track = Math.min(Math.max(parseInt(req.query.a, 10) || 0, 0), 31);
   if (activeFixes >= MAX_AUDIOFIX) throw httpError(503, 'Too many audio-fix streams are running. Close another player and try again.');
-  touch(hash);
-
-  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5'];
+  const cached=probeCache.get(input.key)?.data;
+  // Preserve AAC when the selected track is already compatible. Otherwise repair audio only.
+  const copyAudio=cached?.tracks?.[track]?.codec==='aac' && cached.tracks[track].channels<=2;
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
+  if(!input.local)args.push('-rw_timeout','20000000','-reconnect','1','-reconnect_streamed','1','-reconnect_delay_max','5');
   // -noaccurate_seek keeps the copied video and the re-encoded audio starting at the same point.
   if (start > 0) args.push('-noaccurate_seek', '-ss', String(start));
   args.push(
-    '-i', torrentFileUrl(hash, index),
+    '-i', input.url,
     '-map', '0:v:0', '-map', `0:a:${track}?`, '-sn', '-dn',
     '-c:v', 'copy',
-    '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
-    '-af', 'aresample=async=1:first_pts=0',
+    ...(copyAudio?['-c:a','copy']:['-c:a','aac','-b:a','192k','-ac','2','-af','aresample=async=1:first_pts=0']),
     '-avoid_negative_ts', 'make_zero',
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
     '-f', 'mp4', 'pipe:1'
   );
 
   activeFixes += 1;
-  let counted = true;
-  const release = () => {
-    if (counted) {
-      counted = false;
-      activeFixes -= 1;
-    }
-  };
+  streamFfmpeg(res,{command:FFMPEG,args,release:()=>{activeFixes-=1;},
+    onHeartbeat:()=>{if(input.hash)touch(input.hash);}});
 
-  const ff = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  let started = false;
-  let stderr = '';
-  const heartbeat = setInterval(() => touch(hash), 60000);
-
-  ff.stderr.on('data', (d) => {
-    stderr = (stderr + d).slice(-2000);
-  });
-  ff.on('error', (e) => {
-    release();
-    if (!res.headersSent) res.status(500).json({ error: e.code === 'ENOENT' ? MISSING_FFMPEG : e.message });
-    else res.destroy();
-  });
-  ff.on('close', (code) => {
-    release();
-    if (!started && !res.headersSent) {
-      res.status(502).json({ error: `Audio fix failed: ${stderr.trim().split('\n').pop() || `ffmpeg exited with code ${code}`}` });
-    } else if (!res.writableEnded) res.end();
-  });
-  ff.stdout.on('data', (chunk) => {
-    if (!started) {
-      started = true;
-      res.status(200);
-      res.setHeader('Content-Type', 'video/mp4');
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Accept-Ranges', 'none');
-      res.setHeader('X-Accel-Buffering', 'no');
-    }
-    if (!res.write(chunk)) {
-      ff.stdout.pause();
-      res.once('drain', () => ff.stdout.resume());
-    }
-  });
-  // The browser closing the connection (seek, stop, leave page) must stop ffmpeg right away.
-  res.on('close', () => {
-    clearInterval(heartbeat);
-    ff.kill('SIGKILL');
-  });
 }));
 
 // ---------------------------------------------------------------------------

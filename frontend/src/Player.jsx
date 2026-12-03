@@ -110,6 +110,7 @@ export default function Player({ spec, onClose, onNext }) {
   const lastAdvanceRef = useRef(Date.now());
   const lastAbsRef = useRef(0);
   const softRetryRef = useRef(0);
+  const repairTriedRef=useRef(false);
   const forcedRef = useRef(null);
 
   const [phase, setPhase] = useState('resolving'); // resolving | ready | error
@@ -211,7 +212,7 @@ export default function Player({ spec, onClose, onNext }) {
     ? convertOn
       ? `${BASE}/api/video/convert?${stream.localId ? `libraryId=${stream.localId}` : `hash=${stream.hash}&index=${stream.fileIndex}`}&t=${Math.floor(convertOffset)}&height=${convertHeight}`
     : fixOn
-      ? `${BASE}/api/audiofix/stream?hash=${stream.hash}&index=${stream.fileIndex}&t=${Math.floor(fixOffset)}&a=${fixTrack}`
+      ? `${BASE}/api/audiofix/stream?${stream.localId ? `libraryId=${stream.localId}` : `hash=${stream.hash}&index=${stream.fileIndex}`}&t=${Math.floor(fixOffset)}&a=${fixTrack}`
       : stream.streamUrl
     : null;
 
@@ -392,6 +393,7 @@ export default function Player({ spec, onClose, onNext }) {
     lastAdvanceRef.current = Date.now();
     lastAbsRef.current = 0;
     softRetryRef.current = 0;
+    repairTriedRef.current=false;
     currentLinkRef.current = null;
     for (const a of attemptsRef.current) if (a.status === 'playing') a.status = 'switched';
     setAttempts(attemptsRef.current.map((x) => ({ ...x })));
@@ -404,6 +406,8 @@ export default function Player({ spec, onClose, onNext }) {
       setBuffering(true);
       setPickerOpen(false);
       setFixOn(false);
+      setFixInfo(null);
+      setDuration(0);
       setConvertOn(false);
       setConvertOffset(0);
       setFixOffset(0);
@@ -446,6 +450,29 @@ export default function Player({ spec, onClose, onNext }) {
         metaRef.current={contentKey,mediaType:spec.type,tmdbId:spec.tmdbId,season:spec.season,episode:spec.episode,
           title:spec.title,subtitle:spec.episodeTitle||null,year:spec.year,poster:spec.poster,backdrop:spec.backdrop,
           magnet:null,sizeLabel:null,indexer:'Local library'};
+        // Probe the actual saved file, not the advertised release name.
+        try {
+          const info=await api(`/api/audiofix/probe?libraryId=${encodeURIComponent(spec.localId)}`);
+          if(cancelled)return;
+          setFixInfo(info);setFixTrack(info.defaultTrack??0);
+          if(info.duration)setDuration(info.duration);
+          if(info.canFix && (fixExplicitRef.current || !['.mp4','.m4v','.mov'].includes(info.container) || info.needsFix)){
+            repairTriedRef.current=true;
+            setMessage('Preparing seekable MP4 for playback…');
+            // Preparation is a separate request, never a long-lived media response.
+            const endpoint=`/api/library/compatible/${encodeURIComponent(spec.localId)}`;
+            const deadline=Date.now()+20*60*1000;
+            while(!cancelled){
+              const result=await api(endpoint,{method:'POST',body:{}});
+              if(cancelled)return;
+              if(result.status==='ready'){data.streamUrl=`${BASE}${endpoint}`;break;}
+              if(result.status==='failed')throw new Error(result.error||'MP4 preparation failed.');
+              if(Date.now()>deadline)throw new Error('MP4 preparation is taking too long.');
+              await new Promise(r=>setTimeout(r,2000));
+            }
+            if(cancelled)return;
+          }
+        }catch(e){if(cancelled)return;streamRef.current=data;setStream(data);setErrorText(e.message);setPhase('error');return;}
         streamRef.current=data;
         setStream(data);setSubtitleFiles([]);setPhase('ready');setMessage('Buffering saved video…');
         return;
@@ -562,12 +589,13 @@ export default function Player({ spec, onClose, onNext }) {
       // auto-fix is enabled; avoid an expensive ffprobe on every safe source.
       const advertisedAudio = src?.audio || data.release?.audio;
       const safeAdvertisedAudio = ['AAC', 'Opus', 'MP3'].includes(advertisedAudio);
-      if (explicit || (autoFixPref() && !safeAdvertisedAudio)) {
+      const needsContainerRepair = /\.mkv$/i.test(data.fileName || '');
+      if (explicit || needsContainerRepair || (autoFixPref() && !safeAdvertisedAudio) || data.release?.audioRisk || src?.audioRisk) {
         try {
           setMessage('Preparing audio fix…');
           info = await api(`/api/audiofix/probe?hash=${data.hash}&index=${data.fileIndex}`);
           if (cancelled) return;
-          useFix = info.canFix && (explicit || info.needsFix);
+          useFix = info.canFix && (explicit || needsContainerRepair || info.needsFix);
           if (explicit && !info.canFix) notify(info.reason);
         } catch (e) {
           if (cancelled) return;
@@ -594,6 +622,7 @@ export default function Player({ spec, onClose, onNext }) {
       setFixInfo(info);
       setFixTrack(info?.defaultTrack ?? 0);
       if (useFix) {
+        repairTriedRef.current=true;
         // the stream itself starts at the resume point, so no in-video seek is needed
         resumedRef.current = true;
         setFixOffset(Math.floor(resumeAtRef.current));
@@ -682,7 +711,9 @@ export default function Player({ spec, onClose, onNext }) {
   useEffect(() => {
     if (phase !== 'ready' || !videoSrc) return undefined;
     const t = setTimeout(() => {
-      if (!playedRef.current) failCurrent('No picture arrived within 45 seconds');
+      if (!playedRef.current && (videoRef.current?.readyState || 0) < 2 && !failCurrent('No picture arrived within 45 seconds')) {
+        setPhase('error');setErrorText('Video preparation timed out. Retry or use compatible video.');
+      }
     }, STARTUP_TIMEOUT_MS);
     return () => clearTimeout(t);
   }, [phase, videoSrc, failCurrent]);
@@ -938,7 +969,7 @@ export default function Player({ spec, onClose, onNext }) {
 
   const toggleFix = useCallback(async () => {
     const s = streamRef.current;
-    if (fixBusy || !s || convertRef.current || s.localId) return;
+    if (fixBusy || !s || convertRef.current || (!s.localId && !s.hash)) return;
     const at = currentAbs();
 
     if (fixOnRef.current) {
@@ -958,7 +989,7 @@ export default function Player({ spec, onClose, onNext }) {
 
     setFixBusy(true);
     try {
-      const info = fixInfo || (await api(`/api/audiofix/probe?hash=${s.hash}&index=${s.fileIndex}`));
+      const info = fixInfo || (await api(`/api/audiofix/probe?${s.localId ? `libraryId=${s.localId}` : `hash=${s.hash}&index=${s.fileIndex}`}`));
       setFixInfo(info);
       if (!info.canFix) {
         notify(info.reason);
@@ -1143,10 +1174,22 @@ export default function Player({ spec, onClose, onNext }) {
     else setTimeout(() => onClose(), 700);
   };
 
-  const onVideoError = () => {
-    if (failCurrent('Your browser could not decode this file')) return; // moved on to the next source
+  const onVideoError = async () => {
     const code = videoRef.current?.error?.code;
+    const s=streamRef.current;
+    // A decoder error is not a peer failure. Try a low-CPU MP4 repair once before abandoning a source.
+    if((code===3||code===4)&&s&&(s.localId||s.hash)&&!fixOnRef.current&&!convertRef.current&&!repairTriedRef.current){
+      repairTriedRef.current=true;setBuffering(true);setMessage('Preparing compatible playback…');
+      try{
+        const info=fixInfo||await api(`/api/audiofix/probe?${s.localId?`libraryId=${s.localId}`:`hash=${s.hash}&index=${s.fileIndex}`}`);
+        if(streamRef.current!==s)return;
+        setFixInfo(info);if(info.duration)setDuration(info.duration);
+        if(info.canFix){setFixTrack(info.defaultTrack??0);setFixOffset(Math.floor(Math.max(resumeAtRef.current,lastPos.current.t||0)));resumedRef.current=true;setFixOn(true);return;}
+      }catch(e){if(streamRef.current!==s)return;notify(`Media repair unavailable: ${e.message}`);}
+    }
+    if (failCurrent('Your browser could not decode this file')) return; // moved on to the next source
     if (currentLinkRef.current && !playedRef.current) markAttempt(currentLinkRef.current, { status: 'failed', reason: 'Your browser could not decode this file' });
+    console.warn('[StreamHub playback]',{code,message:videoRef.current?.error?.message,mode:convertRef.current?'conversion':fixOnRef.current?'repair':'direct'});
     setPhase('error');
     setErrorText(
       code === 3 || code === 4
@@ -1292,7 +1335,7 @@ export default function Player({ spec, onClose, onNext }) {
               markAttempt(currentLinkRef.current, { status: 'playing', reason: '' });
               setNowPlaying(currentLinkRef.current);
             }
-            if (!playedRef.current) rememberSuccessfulSource(contentKey, attemptsRef.current.find(a => a.link === currentLinkRef.current)?.title);
+            if (!playedRef.current && currentLinkRef.current) rememberSuccessfulSource(contentKey, attemptsRef.current.find(a => a.link === currentLinkRef.current)?.title);
             playedRef.current = true;
             setPlaying(true);
             setBuffering(false);
@@ -1434,7 +1477,7 @@ export default function Player({ spec, onClose, onNext }) {
           </div>
         )}
 
-        {phase === 'ready' && !convertOn && !stream?.localId && (
+        {phase === 'ready' && !convertOn && (stream?.localId || stream?.hash) && (
           <button
             onClick={toggleFix}
             disabled={fixBusy}
