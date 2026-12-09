@@ -1,6 +1,8 @@
 import { Localized } from './locale';
 import React, { useEffect, useState } from 'react';
-import { api } from './api';
+import { api, BASE } from './api';
+import { scanSource, serialSourceCheck } from './source-check';
+import { contentKeyOf } from './utils';
 import { useApp } from './context';
 import { DownloadIcon, PlayIcon, VolumeIcon, WarningIcon } from './Icons';
 import { cx } from './utils';
@@ -80,7 +82,7 @@ const STATUS = {
 };
 
 // One release found on the indexers: play, audio fix, device download or server save.
-export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, status = null, compact = false }) {
+export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check = null, status = null, compact = false }) {
   const { t } = useLocale();
   const [saving, setSaving] = useState(false);
   const save = async () => {
@@ -113,6 +115,10 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, statu
           )}
           {st && <span className={cx('rounded px-1.5 py-px font-bold', st.cls)}>{t(st.text)}</span>}
         </span>
+        {check && <span className={cx('mt-1 block text-xs font-semibold', check.state === 'direct' || check.state === 'repair' ? 'text-emerald-400' : check.state === 'failed' ? 'text-red-300' : 'text-amber-300')} role="status">{t({
+          waiting: 'Waiting to test', checking: 'Testing playback…', direct: 'Browser playback tested',
+          repair: 'Plays with audio fix', uncertain: 'Playback not verified', failed: 'Playback test failed'
+        }[check.state])}{check.reason ? ` — ${t(check.reason)}` : ''}</span>}
         {status?.reason && <span className="mt-0.5 block text-[11px] text-red-300/80">{status.reason}</span>}
         {(source.deviceWarning ?? source.videoRisk) && (
           <span className="mt-0.5 flex items-center gap-1 text-[11px] text-amber-400">
@@ -179,13 +185,15 @@ export function SkippedNote({ skipped }) {
 
 // Lists releases found through Prowlarr for a movie / episode, best match for your language first.
 // `preloaded` lets the player hand over the search it already ran, so the list opens instantly.
-export default function SourcePicker({ spec, onPick, onPickFix, onDownload, statusOf, preloaded, showLang = true, compact = false, className = '' }) {
+export default function SourcePicker({ spec, onPick, onPickFix, onDownload, statusOf, preloaded, showLang = true, compact = false, suspended = false, className = '' }) {
   const { profile, saveToLibrary } = useApp();
   const onSave = saveToLibrary && spec.tmdbId && (spec.type === 'movie' || (spec.type === 'tv' && spec.season != null && spec.episode != null))
     ? (source) => saveToLibrary(source, spec) : null;
   const lang = profile?.lang || 'en';
   const { t } = useLocale();
   const [quality, setQuality] = useState(getQualityPref);
+  const [checks, setChecks] = useState({});
+  const [scanPaused, setScanPaused] = useState(false);
   const usable = preloaded && preloaded.lang === lang ? preloaded : null;
   const [state, setState] = useState(() =>
     usable ? { loading: false, results: usable.results, skipped: usable.skipped || [], error: '' } : { loading: true, results: [], skipped: [], error: '' }
@@ -216,6 +224,33 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spec.type, spec.title, spec.year, spec.tmdbId, spec.season, spec.episode, lang, usable]);
 
+  useEffect(() => {
+    setChecks({});
+    if (state.loading || !state.results.length || suspended || scanPaused) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const ranked = getRankedSources(state.results, contentKeyOf(spec));
+    const run = async () => {
+      for (const source of ranked) {
+        if (signal.aborted) return;
+        const id = String(source.id);
+        try {
+          await serialSourceCheck(signal, async () => {
+            if (signal.aborted) return;
+            setChecks(prev => ({...prev, [id]: {state:'checking'}}));
+            const result = await scanSource(source, spec, {api, base:BASE, signal});
+            if (!signal.aborted) setChecks(prev => ({...prev, [id]:result}));
+          });
+        } catch {
+          if (!signal.aborted) setChecks(prev => ({...prev, [id]:{state:'uncertain', reason:'Test interrupted'}}));
+        }
+      }
+    };
+    void run();
+    return () => controller.abort();
+  }, [state.results, state.loading, suspended, scanPaused, profile?.id, spec.type, spec.tmdbId, spec.season, spec.episode]);
+
+  const checked = Object.values(checks).filter(c => !['waiting','checking'].includes(c.state)).length;
   return (
     <div className={cx('rounded-md bg-[#1f1f1f] p-2', className)}>
       <div className="flex flex-wrap items-center gap-3 px-3 pb-2 pt-1">
@@ -238,9 +273,18 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
       {!state.loading && !state.error && state.results.length === 0 && (
         <p className="px-3 py-4 text-sm text-[#b3b3b3]">{t('No sources found for this title on your indexers.')}</p>
       )}
+      {!state.loading && state.results.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 text-xs text-white/60">
+          <span>{scanPaused ? t('Playback testing paused') : `${t('Playback tests')}: ${checked}/${state.results.length}`}</span>
+          <button type="button" className="rounded border border-white/30 px-2 py-1 hover:bg-white/10" onClick={()=>setScanPaused(v=>!v)}>
+            {t(scanPaused ? 'Restart tests' : 'Pause tests')}
+          </button>
+          <p className="w-full">{t('Short muted tests on this browser; full playback and audible sound are not guaranteed.')}</p>
+        </div>
+      )}
       <div className={cx('thin-scroll', !compact && 'max-h-[340px] overflow-y-auto')}>
-        {getRankedSources(state.results).map((s) => (
-          <SourceRow key={s.id} source={s} onPick={onPick} onPickFix={onPickFix} onDownload={onDownload} onSave={onSave} status={statusOf ? statusOf(s) : null} compact={compact} />
+        {getRankedSources(state.results, contentKeyOf(spec)).map((s) => (
+          <SourceRow key={s.id} source={s} onPick={onPick} onPickFix={onPickFix} onDownload={onDownload} onSave={onSave} check={checks[String(s.id)] || (!scanPaused && !suspended ? {state:'waiting'} : null)} status={statusOf ? statusOf(s) : null} compact={compact} />
         ))}
       </div>
       <SkippedNote skipped={state.skipped} />

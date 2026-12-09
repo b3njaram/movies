@@ -93,6 +93,9 @@ export function insertDownload(p) {
 export function getDownload(id) {return db.prepare('SELECT * FROM download_jobs WHERE id=?').get(id);}
 export function listDownloads(profileId) {return db.prepare('SELECT * FROM download_jobs WHERE profile_id=? ORDER BY id DESC LIMIT 100').all(profileId);}
 export function listReady(profileId) {return db.prepare("SELECT * FROM download_jobs WHERE profile_id=? AND status='ready' ORDER BY id DESC LIMIT 100").all(profileId);}
+export function listReadyForContent(userId,profileId,key) {
+  return db.prepare("SELECT * FROM download_jobs WHERE user_id=? AND profile_id=? AND content_key=? AND status='ready' ORDER BY id DESC").all(userId,profileId,key);
+}
 export function nextQueuedDownload() {return db.prepare("SELECT * FROM download_jobs WHERE status='queued' ORDER BY id LIMIT 1").get();}
 export function updateDownload(id,patch) {
   const accepted=['status','downloaded_bytes','total_bytes','error'];

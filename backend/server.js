@@ -52,7 +52,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   getPlaybackSettings, savePlaybackSettings, getServerOptions, updateServerOptions,
-  insertDownload, getDownload, listDownloads, listReady, updateDownload, deleteDownload,
+  insertDownload, getDownload, listDownloads, listReady, listReadyForContent, updateDownload, deleteDownload,
   monitorSummary, recordEvent, savePresence, listPresence, claimPresence, pollHandoff, removePresence,
 } from './advanced-db.js';
 import {validHash,validFileIndex,downloadName,convertOptions,deviceId,safeContentKey as safeAdvancedContentKey} from './advanced-rules.js';
@@ -931,7 +931,7 @@ async function waitForFiles(hash, tries = 12) {
 }
 
 app.post('/api/stream', withProfile, wrap(async (req, res) => {
-  const { link, season, episode, contentKey } = req.body || {};
+  const { link, season, episode, contentKey, checkOnly } = req.body || {};
   if (!link) throw httpError(400, 'Missing source link.');
   if (req.profile.maxAge < 18 && !isGrantedLink(req.user.id,req.profile.id,link)) {
     throw httpError(403,'This source was not approved for this restricted profile. Search the title first.');
@@ -946,7 +946,7 @@ app.post('/api/stream', withProfile, wrap(async (req, res) => {
   const file = pickPlayableFile(info.file_stats, season ?? null, episode ?? null);
   if (!file) throw httpError(422, 'No video file matched this episode. This torrent may contain only subtitles, samples, or another episode.');
   // Grant access only after finding a playable file for this approved title.
-  recordEvent('playback_started',req.profile.id);
+  if (checkOnly !== true) recordEvent('playback_started',req.profile.id);
   if (req.profile.maxAge < 18) grantHash(req.user.id,req.profile.id,hash);
 
   const baseName = (file.path.split('/').pop() || 'video').trim() || 'video';
@@ -994,6 +994,16 @@ async function allowedLibraryItems(profile,rows) {
 }
 app.get('/api/downloads/queue',withProfile,wrap(async(req,res)=>res.json({jobs:await allowedLibraryItems(req.profile,listDownloads(req.profile.id))})));
 app.get('/api/library',withProfile,wrap(async(req,res)=>res.json({items:await allowedLibraryItems(req.profile,listReady(req.profile.id))})));
+// Lookup by exact catalog content key, not the paginated library listing.
+app.get('/api/library/match',withProfile,wrap(async(req,res)=>{
+  const key=safeAdvancedContentKey(req.query.contentKey);
+  for(const job of listReadyForContent(req.user.id,req.profile.id,key)){
+    if(!localFileStatus(job))continue;
+    if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
+    return res.json({item:{id:job.id,fileName:job.file_name}});
+  }
+  res.json({item:null});
+}));
 app.post('/api/downloads/queue',withProfile,wrap(async(req,res)=>{
   const b=req.body||{};
   const hash=validHash(b.hash),index=validFileIndex(b.index);

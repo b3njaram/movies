@@ -496,7 +496,7 @@ export default function App() {
           )}
         </main>
 
-        {modal && <TitleModal target={modal} onClose={closeTop} onOpenOther={(i) => setModal({ type: i.type, id: i.id })} />}
+        {modal && <TitleModal target={modal} suspended={Boolean(playback)} onClose={closeTop} onOpenOther={(i) => setModal({ type: i.type, id: i.id })} />}
         {playback && <Player key={playback.key} spec={playback.spec} onClose={closeTop} onNext={playNext} />}
 
         {pinDialog}
