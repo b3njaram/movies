@@ -79,14 +79,20 @@ const STATUS = {
   switched: { text: 'Replaced', cls: 'bg-white/10 text-white/60' },
 };
 
-// One release found on the indexers, with its three actions:
-//   Play | Audio fix (play, converting the sound to AAC) | Download (to this device)
-export function SourceRow({ source, onPick, onPickFix, onDownload, status = null, compact = false }) {
+// One release found on the indexers: play, audio fix, device download or server save.
+export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, status = null, compact = false }) {
   const { t } = useLocale();
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    if (saving || !onSave) return;
+    setSaving(true);
+    try { await onSave(source); }
+    finally { setSaving(false); }
+  };
   const safeAudio = SAFE_AUDIO.has(source.audio);
   const st = status && STATUS[status.status];
   return (
-    <div className={cx('flex flex-wrap items-center gap-x-3 gap-y-2 rounded px-3 py-2.5 transition-colors hover:bg-white/[0.07]', !compact && 'sm:flex-nowrap')}>
+    <div className={cx('flex flex-wrap items-center gap-x-3 gap-y-2 rounded px-3 py-2.5 transition-colors hover:bg-white/[0.07]', !compact && !onSave && 'sm:flex-nowrap')}>
       <span className={cx('w-[52px] shrink-0 rounded px-1.5 py-0.5 text-center text-[11px] font-bold', QUALITY_STYLE[source.quality] || 'bg-zinc-700')}>
         {source.quality}
       </span>
@@ -119,7 +125,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, status = null
         )}
       </button>
 
-      <div className={cx('flex shrink-0 items-center gap-1.5', compact ? 'w-full pl-[64px]' : 'ml-auto')}>
+      <div className={cx('flex flex-wrap items-center gap-1.5', compact ? 'w-full sm:pl-[64px]' : 'ml-auto')}>
         <button
           onClick={() => onPick(source)}
           className="flex items-center gap-1 rounded bg-white px-3 py-1.5 text-xs font-bold text-black transition-colors hover:bg-white/75"
@@ -145,6 +151,18 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, status = null
             <DownloadIcon size={16} />
           </button>
         )}
+        {onSave && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={save}
+            aria-busy={saving}
+            title={t('Save this video in the server library')}
+            className="rounded border border-white/40 px-2.5 py-1.5 text-xs font-bold transition-colors hover:border-white hover:bg-white/10 disabled:opacity-50"
+          >
+            {t(saving ? 'Saving…' : 'Save to server')}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -162,7 +180,9 @@ export function SkippedNote({ skipped }) {
 // Lists releases found through Prowlarr for a movie / episode, best match for your language first.
 // `preloaded` lets the player hand over the search it already ran, so the list opens instantly.
 export default function SourcePicker({ spec, onPick, onPickFix, onDownload, statusOf, preloaded, showLang = true, compact = false, className = '' }) {
-  const { profile } = useApp();
+  const { profile, saveToLibrary } = useApp();
+  const onSave = saveToLibrary && spec.tmdbId && (spec.type === 'movie' || (spec.type === 'tv' && spec.season != null && spec.episode != null))
+    ? (source) => saveToLibrary(source, spec) : null;
   const lang = profile?.lang || 'en';
   const { t } = useLocale();
   const [quality, setQuality] = useState(getQualityPref);
@@ -220,7 +240,7 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
       )}
       <div className={cx('thin-scroll', !compact && 'max-h-[340px] overflow-y-auto')}>
         {getRankedSources(state.results).map((s) => (
-          <SourceRow key={s.id} source={s} onPick={onPick} onPickFix={onPickFix} onDownload={onDownload} status={statusOf ? statusOf(s) : null} compact={compact} />
+          <SourceRow key={s.id} source={s} onPick={onPick} onPickFix={onPickFix} onDownload={onDownload} onSave={onSave} status={statusOf ? statusOf(s) : null} compact={compact} />
         ))}
       </div>
       <SkippedNote skipped={state.skipped} />
