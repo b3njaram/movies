@@ -20,7 +20,7 @@ function Hero({ data, children, onClose }) {
   );
 }
 
-export default function TitleModal({ target, onClose, onOpenOther }) {
+export default function TitleModal({ target, onClose, onOpenOther, suspended = false }) {
   const { t } = useLocale();
   const { play, inList, toggleList, download, notify } = useApp();
   const scrollRef = useRef(null);
@@ -225,6 +225,7 @@ export default function TitleModal({ target, onClose, onOpenOther }) {
                   <Localized text={"Pick a specific release"} />{type === 'tv' && playTarget ? ` for S${playTarget.season}:E${playTarget.episode}` : ''}<Localized text={". Best matches are listed first."} /></p>
                 <SourcePicker
                   spec={mainSpec}
+                  suspended={suspended}
                   onPick={(source) => play({ ...mainSpec, source })}
                   onPickFix={(source) => play({ ...mainSpec, source, audioFix: true })}
                   onDownload={(source) => download(source, mainSpec)}
@@ -295,7 +296,7 @@ export default function TitleModal({ target, onClose, onOpenOther }) {
                   {seasonData?.loading && <div className="skeleton my-4 h-24 w-full rounded" />}
                   {seasonData?.list.map((ep) => {
                     const pr = progressMap[`${season}:${ep.number}`];
-                    const pct = pr && pr.durationSeconds ? Math.min(1, pr.positionSeconds / pr.durationSeconds) : 0;
+                    const pct = pr?.completed ? 1 : pr && pr.durationSeconds ? Math.min(1, pr.positionSeconds / pr.durationSeconds) : 0;
                     const isTarget = playTarget?.season === season && playTarget?.episode === ep.number;
                     const epKey = `${season}:${ep.number}`;
                     const epSpec = specFor(season, ep.number, ep.name);
@@ -327,10 +328,7 @@ export default function TitleModal({ target, onClose, onOpenOther }) {
                                 <span className="shrink-0 text-sm text-[#d2d2d2]">{ep.runtime ? `${ep.runtime}m` : ''}</span>
                               </span>
                               <span className="mt-1 line-clamp-2 text-[13px] leading-snug text-[#d2d2d2]">{ep.overview}</span>
-                              {pr?.completed && (
-                                <span className="mt-1 inline-flex items-center gap-1 text-xs text-[#46d369]">
-                                  <CheckIcon size={13} /> <Localized text={"Watched"} /></span>
-                              )}
+
                             </span>
                           </button>
                           <button
@@ -346,6 +344,7 @@ export default function TitleModal({ target, onClose, onOpenOther }) {
                           <div className="animate-fadeIn px-2 pb-4 sm:px-4">
                             <SourcePicker
                               spec={epSpec}
+                              suspended={suspended}
                               onPick={(source) => play({ ...epSpec, source })}
                               onPickFix={(source) => play({ ...epSpec, source, audioFix: true })}
                               onDownload={(source) => download(source, epSpec)}

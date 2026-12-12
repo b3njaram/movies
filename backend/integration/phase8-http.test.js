@@ -52,6 +52,12 @@ test('signed casting Range, push ownership, and auth guard', {timeout:45000},asy
    assert.equal(shared.data.items[0].downloader_username,'alice');
    assert.equal(shared.data.items[0].canManage,false);
    assert.equal((await alice.json('/api/downloads/queue','GET',null,alice.p)).data.jobs[0].canManage,true);
+   const match='/api/library/match?contentKey=';
+   assert.equal((await fetch(base+match+'movie%3A123')).status,401);
+   const find=async(user,key)=>(await user.json(match+encodeURIComponent(key),'GET',null,user.p)).data.item;
+   assert.equal((await find(alice,'movie:123')).id,jobId);
+   assert.equal((await find(bob,'movie:123')).id,jobId);
+   assert.equal(await find(bob,'tv:123:s1e1'),null);
    const sharedRange=await bob.raw(`/api/library/stream/${jobId}`,'GET',null,null,{Range:'bytes=0-15'});
    assert.equal(sharedRange.status,206);
    assert.equal((await sharedRange.arrayBuffer()).byteLength,16);
@@ -61,6 +67,32 @@ test('signed casting Range, push ownership, and auth guard', {timeout:45000},asy
    assert.equal((await fetch(base+sharedCast.data.path,{headers:{Range:'bytes=0-15'}})).status,206);
    assert.equal((await alice.json(`/api/downloads/queue/${jobId}`,'POST',{action:'delete'},alice.p)).status,200);
    assert.equal((await bob.raw(`/api/library/stream/${jobId}`)).status,404);
+   assert.equal(await find(bob,'movie:123'),null);
+   const fixture=`import {db} from './db.js';import {insertDownload,updateDownload} from './advanced-db.js';import {readyPath,LIBRARY_ROOT} from './advanced-worker.js';import fs from 'node:fs';
+     fs.mkdirSync(LIBRARY_ROOT,{recursive:true});
+     const owner=db.prepare('SELECT id FROM users WHERE username=?').get('alice').id;
+     const other=db.prepare('SELECT id FROM users WHERE username=?').get('bob').id;
+     function add(userId,profileId,contentKey,status,exists){
+       const tv=contentKey.startsWith('tv:');const tmdbId=Number(contentKey.split(':')[1]);
+       const {job}=insertDownload({userId,profileId,hash:'a'.repeat(40),index:1,fileName:'movie.mp4',title:'Fixture',contentKey,mediaType:tv?'tv':'movie',tmdbId,season:tv?1:null,episode:tv?2:null,totalBytes:32});
+       updateDownload(job.id,{status});
+       if(exists)fs.writeFileSync(readyPath(job),Buffer.alloc(32));
+       return job.id;
+     }
+     const valid=add(owner,${alice.p},'movie:10','ready',true);
+     add(owner,${alice.p},'movie:13','ready',false);
+     add(owner,${alice.p},'movie:11','paused',true);
+     const otherMovie=add(other,${bob.p},'movie:12','ready',true);
+     const ep=add(owner,${alice.p},'tv:10:s1e2','ready',true);
+     console.log(JSON.stringify({valid,otherMovie,ep}));`;
+   const ids=JSON.parse(execFileSync('node',['--input-type=module','-e',fixture],{cwd:backend,env,encoding:'utf8'}).trim().split('\n').at(-1));
+   assert.equal((await find(alice,'movie:10')).id,ids.valid);
+   assert.equal((await find(bob,'tv:10:s1e2')).id,ids.ep);
+   assert.equal(await find(alice,'tv:10:s1e3'),null);
+   assert.equal(await find(alice,'movie:11'),null);
+   assert.equal(await find(alice,'movie:13'),null);
+   assert.equal((await find(alice,'movie:12')).id,ids.otherMovie);
+   assert.equal((await find(bob,'movie:10')).id,ids.valid);
   assert.equal((await fetch(base+'/api/audiofix/probe?libraryId=1')).status,401);
   assert.equal((await alice.raw('/api/audiofix/probe?libraryId=999')).status,404);
   assert.equal((await bob.raw('/api/audiofix/stream?libraryId=999')).status,404);

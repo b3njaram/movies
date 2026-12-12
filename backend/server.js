@@ -935,7 +935,7 @@ async function waitForFiles(hash, tries = 12) {
 }
 
 app.post('/api/stream', withProfile, wrap(async (req, res) => {
-  const { link, season, episode, contentKey } = req.body || {};
+  const { link, season, episode, contentKey, checkOnly } = req.body || {};
   if (!link) throw httpError(400, 'Missing source link.');
   if (req.profile.maxAge < 18 && !isGrantedLink(req.user.id,req.profile.id,link)) {
     throw httpError(403,'This source was not approved for this restricted profile. Search the title first.');
@@ -950,7 +950,7 @@ app.post('/api/stream', withProfile, wrap(async (req, res) => {
   const file = pickPlayableFile(info.file_stats, season ?? null, episode ?? null);
   if (!file) throw httpError(422, 'No video file matched this episode. This torrent may contain only subtitles, samples, or another episode.');
   // Grant access only after finding a playable file for this approved title.
-  recordEvent('playback_started',req.profile.id);
+  if (checkOnly !== true) recordEvent('playback_started',req.profile.id);
   if (req.profile.maxAge < 18) grantHash(req.user.id,req.profile.id,hash);
 
   const baseName = (file.path.split('/').pop() || 'video').trim() || 'video';
@@ -1014,6 +1014,14 @@ app.get('/api/library',withProfile,wrap(async(req,res)=>{
   const rows=listReady({contentKey,mediaType,tmdbId}).filter(row=>localFileStatus(row));
   const allowed=await allowedLibraryItems(req.profile,rows);
   res.json({items:allowed.map(row=>libraryResponse(row,req.user.id))});
+}));
+// Exact saved-title lookup is shared across accounts, with the same age checks.
+app.get('/api/library/match',withProfile,wrap(async(req,res)=>{
+  const key=safeAdvancedContentKey(req.query.contentKey);
+  const rows=listReady({contentKey:key}).filter(row=>localFileStatus(row));
+  const allowed=await allowedLibraryItems(req.profile,rows);
+  const job=allowed[0];
+  res.json({item:job?{id:job.id,fileName:job.file_name}:null});
 }));
 app.post('/api/downloads/queue',withProfile,wrap(async(req,res)=>{
   const b=req.body||{};

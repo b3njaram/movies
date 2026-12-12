@@ -1,5 +1,5 @@
 import { Localized } from './locale';
-import {shiftTextTrack} from './subtitle-timing';
+import {shiftTextTrack, positionTextTrack, normalizeCaptionHeight} from './subtitle-timing';
 import {castMedia} from './chromecast';
 import {saveOffline} from './Offline';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -179,6 +179,18 @@ export default function Player({ spec, onClose, onNext }) {
   const subtitleOriginalTimes = useRef(new WeakMap());
   const [subtitleOffset,setSubtitleOffset] = useState(0);
   const [subtitleSize,setSubtitleSize] = useState(100);
+  const subtitleOriginalPositions = useRef(new WeakMap());
+  // This is a device/browser preference, not a synced profile preference.
+  const [captionHeight,setCaptionHeight] = useState(() => {
+    try {
+      const saved = localStorage.getItem('sh_caption_height');
+      if (saved !== null) return normalizeCaptionHeight(Number(saved));
+    } catch {}
+    return window.matchMedia?.('(hover: hover) and (pointer: fine)').matches ? 12 : 0;
+  });
+  useEffect(() => {
+    try { localStorage.setItem('sh_caption_height', String(captionHeight)); } catch {}
+  }, [captionHeight]);
   const [savingOffline,setSavingOffline] = useState(false);
 
   const contentKey = contentKeyOf(spec);
@@ -263,12 +275,17 @@ export default function Player({ spec, onClose, onNext }) {
   },[stream,savingOffline,spec.title,spec.poster,profile?.id,profile?.name,notify]);
   useEffect(()=>{
     const el=videoRef.current;if(!el)return;
-    const apply=()=>{for(const track of Array.from(el.textTracks||[]))shiftTextTrack(track,subtitleOffset,subtitleOriginalTimes.current);};
+    const apply=()=>{
+      for(const track of Array.from(el.textTracks||[])){
+        shiftTextTrack(track,subtitleOffset,subtitleOriginalTimes.current);
+        positionTextTrack(track,captionHeight,subtitleOriginalPositions.current);
+      }
+    };
     const nodes=Array.from(el.querySelectorAll('track'));
     nodes.forEach(n=>n.addEventListener('load',apply));apply();
     const timer=setInterval(apply,2500);
     return()=>{clearInterval(timer);nodes.forEach(n=>n.removeEventListener('load',apply));};
-  },[subtitleOffset,videoSrc,subtitleFiles,localSubtitle]);
+  },[subtitleOffset,captionHeight,videoSrc,subtitleFiles,localSubtitle,profile?.subLang]);
   const castToDevice=useCallback(async()=>{
     const v=videoRef.current;
     try {
@@ -444,19 +461,23 @@ export default function Player({ spec, onClose, onNext }) {
         return;
       }
 
-      // Prefer saved media on normal play/resume, but honor a manually selected release.
-      let localId=spec.localId,localName=spec.fileName;
-      if(!localId&&!forced&&contentKey&&['movie','tv'].includes(spec.type)){
-        try{
-          const result=await api(`/api/library?contentKey=${encodeURIComponent(contentKey)}`);
-          const item=result.items?.[0];
-          if(item){localId=item.id;localName=item.file_name;}
-        }catch{/* source search remains available */}
-        if(cancelled)return;
+      // Prefer an exact completed server download over the previous torrent or
+      // a fresh source search. Explicit source selections still take precedence.
+      let localId = spec.localId, localFileName = spec.fileName;
+      if (!localId && !forced && contentKey && /^(movie:\d+|tv:\d+:s\d+e\d+)$/.test(contentKey)) {
+        try {
+          const saved = await api(`/api/library/match?contentKey=${encodeURIComponent(contentKey)}`);
+          if (cancelled) return;
+          if (saved.item) { localId = saved.item.id; localFileName = saved.item.fileName; }
+        } catch (e) {
+          if (cancelled) return;
+          if (e.code === 'AUTH') { setErrorText(e.message); setPhase('error'); return; }
+          notify(t('Could not check server library. Looking for sources…'));
+        }
       }
       if(localId){
         const data={localId,streamUrl:`${BASE}/api/library/stream/${encodeURIComponent(localId)}`,
-          contentKey,fileName:localName||'Saved video',magnet:null,fileIndex:null,hash:null};
+          contentKey,fileName:localFileName||'Saved video',magnet:null,fileIndex:null,hash:null};
         metaRef.current={contentKey,mediaType:spec.type,tmdbId:spec.tmdbId,season:spec.season,episode:spec.episode,
           title:spec.title,subtitle:spec.episodeTitle||null,year:spec.year,poster:spec.poster,backdrop:spec.backdrop,
           magnet:null,sizeLabel:null,indexer:'Local library'};
@@ -1678,6 +1699,14 @@ export default function Player({ spec, onClose, onNext }) {
                   <div className="mt-2 border-t border-white/20 pt-2"><p className="px-2 text-xs text-white/60">Subtitle sync: {subtitleOffset>0?'+':''}{subtitleOffset.toFixed(1)}s</p>
                     <div className="mt-1 flex items-center justify-around"><button className="rounded bg-white/15 px-3 py-1" onClick={()=>setSubtitleOffset(v=>Math.max(-20,+(v-0.5).toFixed(1)))}>−0.5s</button><button className="rounded bg-white/15 px-3 py-1" onClick={()=>setSubtitleOffset(0)}>Reset</button><button className="rounded bg-white/15 px-3 py-1" onClick={()=>setSubtitleOffset(v=>Math.min(20,+(v+0.5).toFixed(1)))}>+0.5s</button></div>
                     <p className="mt-2 px-2 text-xs text-white/60">Caption size</p><div className="mt-1 flex gap-2 px-2">{[100,125,150].map(v=><button key={v} onClick={()=>setSubtitleSize(v)} className={`rounded px-2 py-1 text-xs ${subtitleSize===v?'bg-white text-black':'bg-white/15'}`}>{v}%</button>)}</div>
+                    <label className="mt-3 block px-2 text-xs text-white/70">
+                      <span className="flex justify-between gap-2"><span>{t('Caption height')}</span><span>{captionHeight === 0 ? t('Auto') : `${captionHeight}%`}</span></span>
+                      <input type="range" min="0" max="45" step="1" value={captionHeight}
+                        onChange={e=>setCaptionHeight(normalizeCaptionHeight(Number(e.target.value)))}
+                        aria-label={t('Caption height')} className="mt-2 w-full accent-white" />
+                    </label>
+                    <p className="px-2 text-[11px] text-white/50">{t('Increase to move captions up. Auto uses the original position.')}</p>
+                    <button type="button" className="mt-2 ml-2 rounded bg-white/15 px-3 py-1 text-xs" onClick={()=>setCaptionHeight(0)}>{t('Reset caption height')}</button>
                   </div>
                 </div>
               )}
