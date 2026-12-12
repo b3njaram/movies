@@ -28,6 +28,7 @@ export default function TitleModal({ target, onClose, onOpenOther }) {
   const [error, setError] = useState('');
   const [playTarget, setPlayTarget] = useState(null);
   const [progress, setProgress] = useState([]);
+  const [saved, setSaved] = useState([]);
   const [season, setSeason] = useState(null);
   const [episodes, setEpisodes] = useState({});
   const [showSources, setShowSources] = useState(false);
@@ -37,6 +38,16 @@ export default function TitleModal({ target, onClose, onOpenOther }) {
   const requested = useRef(new Set());
 
   const { type, id } = target;
+  useEffect(()=>{
+    let active=true;
+    setSaved([]);
+    const load=()=>api(`/api/library?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`).then(d=>{if(active)setSaved(d.items||[]);}).catch(()=>{});
+    load();
+    const timer=setInterval(load,5000);
+    return()=>{active=false;clearInterval(timer);};
+  },[type,id]);
+  const savedFor=(s,e)=>saved.find(item=>item.media_type===type&&Number(item.tmdb_id)===Number(id)&&(type==='movie'||(item.season===s&&item.episode===e)));
+  const attribution=item=>item&&<span className="block text-xs font-medium text-white/75">{t('Downloaded by')}: {item.downloader_username||t('Unknown account')}{item.downloader_profile?` / ${item.downloader_profile}`:''}</span>;
 
   useEffect(() => {
     let alive = true;
@@ -168,6 +179,7 @@ export default function TitleModal({ target, onClose, onOpenOther }) {
               ) : (
                 <h2 className="mb-5 text-3xl font-black leading-tight drop-shadow-lg sm:text-5xl">{data.title}</h2>
               )}
+              {attribution(savedFor(playTarget?.season,playTarget?.episode))}
               <div className="flex flex-wrap items-center gap-2.5">
                 <button onClick={() => play(mainSpec)} className="btn-white !px-6 sm:!px-8 sm:!py-2.5 sm:!text-xl">
                   <PlayIcon size={26} />
@@ -309,6 +321,7 @@ export default function TitleModal({ target, onClose, onOpenOther }) {
                               )}
                             </span>
                             <span className="min-w-0 flex-1">
+                              {attribution(savedFor(season,ep.number))}
                               <span className="flex items-baseline justify-between gap-3">
                                 <span className="truncate text-[15px] font-bold sm:text-base">{ep.name}</span>
                                 <span className="shrink-0 text-sm text-[#d2d2d2]">{ep.runtime ? `${ep.runtime}m` : ''}</span>

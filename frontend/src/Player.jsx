@@ -330,9 +330,9 @@ export default function Player({ spec, onClose, onNext }) {
     if(!data?.hash||!data?.fileIndex)return;
     setSaveBusy(true);
     try{
-      await api('/api/downloads/queue',{method:'POST',body:{hash:data.hash,index:data.fileIndex,
+      const result=await api('/api/downloads/queue',{method:'POST',body:{hash:data.hash,index:data.fileIndex,
         contentKey:data.contentKey,mediaType:spec.type,tmdbId:spec.tmdbId||null,season:spec.season,episode:spec.episode,title:spec.title||data.fileName}});
-      notify(t('Added to the server download queue.'));
+      notify(t(result.duplicate?'Already saved or queued on the server.':'Added to the server download queue.'));
     }catch(e){notify(e.message);}finally{setSaveBusy(false);}
   },[spec,notify,t]);
 
@@ -444,15 +444,25 @@ export default function Player({ spec, onClose, onNext }) {
         return;
       }
 
-      if(spec.localId){
-        const data={localId:spec.localId,streamUrl:`${BASE}/api/library/stream/${encodeURIComponent(spec.localId)}`,
-          contentKey,fileName:spec.fileName||'Saved video',magnet:null,fileIndex:null,hash:null};
+      // Prefer saved media on normal play/resume, but honor a manually selected release.
+      let localId=spec.localId,localName=spec.fileName;
+      if(!localId&&!forced&&contentKey&&['movie','tv'].includes(spec.type)){
+        try{
+          const result=await api(`/api/library?contentKey=${encodeURIComponent(contentKey)}`);
+          const item=result.items?.[0];
+          if(item){localId=item.id;localName=item.file_name;}
+        }catch{/* source search remains available */}
+        if(cancelled)return;
+      }
+      if(localId){
+        const data={localId,streamUrl:`${BASE}/api/library/stream/${encodeURIComponent(localId)}`,
+          contentKey,fileName:localName||'Saved video',magnet:null,fileIndex:null,hash:null};
         metaRef.current={contentKey,mediaType:spec.type,tmdbId:spec.tmdbId,season:spec.season,episode:spec.episode,
           title:spec.title,subtitle:spec.episodeTitle||null,year:spec.year,poster:spec.poster,backdrop:spec.backdrop,
           magnet:null,sizeLabel:null,indexer:'Local library'};
         // Probe the actual saved file, not the advertised release name.
         try {
-          const info=await api(`/api/audiofix/probe?libraryId=${encodeURIComponent(spec.localId)}`);
+          const info=await api(`/api/audiofix/probe?libraryId=${encodeURIComponent(localId)}`);
           if(cancelled)return;
           setFixInfo(info);setFixTrack(info.defaultTrack??0);
           if(info.duration)setDuration(info.duration);
@@ -460,7 +470,7 @@ export default function Player({ spec, onClose, onNext }) {
             repairTriedRef.current=true;
             setMessage('Preparing seekable MP4 for playback…');
             // Preparation is a separate request, never a long-lived media response.
-            const endpoint=`/api/library/compatible/${encodeURIComponent(spec.localId)}`;
+            const endpoint=`/api/library/compatible/${encodeURIComponent(localId)}`;
             const deadline=Date.now()+20*60*1000;
             while(!cancelled){
               const result=await api(endpoint,{method:'POST',body:{}});

@@ -13,6 +13,19 @@ test('signed casting Range, push ownership, and auth guard', {timeout:45000},asy
  try {
   for(const name of ['alice','bob'])execFileSync('node',['create-user.js',name,'password-long-enough'],{cwd:backend,env,timeout:15000});
   const media=join(dir,'app','media');mkdirSync(media);writeFileSync(join(media,'Movie.2024.mp4'),Buffer.alloc(4096,42));
+  const library=join(dir,'app','library');mkdirSync(library);
+  const jobId=Number(execFileSync('node',['--input-type=module','-e',`
+    import {db,ensureDefaultProfile,getUserByUsername} from './db.js';
+    import {insertDownload,updateDownload} from './advanced-db.js';
+    const u=getUserByUsername('alice');ensureDefaultProfile(u);
+    const p=db.prepare('SELECT id FROM profiles WHERE user_id=? LIMIT 1').get(u.id);
+    const input={userId:u.id,profileId:p.id,hash:'a'.repeat(40),index:1,fileName:'movie.mp4',title:'Shared movie',contentKey:'movie:123',mediaType:'movie',tmdbId:123,season:null,episode:null,totalBytes:4096};
+    const first=insertDownload(input),second=insertDownload({...input,hash:'b'.repeat(40)});
+    if(!second.duplicate||first.job.id!==second.job.id)throw Error('Duplicate download created');
+    updateDownload(first.job.id,{status:'ready',downloaded_bytes:4096});
+    console.log(first.job.id);
+  `],{cwd:backend,env,encoding:'utf8'}).trim().split('\n').at(-1));
+  writeFileSync(join(library,`${jobId}.mp4`),Buffer.alloc(4096,42));
   server=spawn('node',['server.js'],{cwd:backend,env,stdio:'ignore'});
   for(let i=0;i<90;i++){if(server.exitCode!==null)throw new Error('Backend quit');try{if((await fetch(base+'/api/auth/me')).status===401)break;}catch{}await new Promise(r=>setTimeout(r,100));}
   async function account(name){
@@ -33,6 +46,21 @@ test('signed casting Range, push ownership, and auth guard', {timeout:45000},asy
   assert.equal((await fetch(base+'/api/push/public-key')).status,401);
   assert.equal((await fetch(base+'/api/cast/media/media/1?token=bogus')).status,403);
   const alice=await account('alice'),bob=await account('bob');
+   const shared=await bob.json('/api/library?contentKey=movie:123','GET',null,bob.p);
+   assert.equal(shared.status,200);
+   assert.equal(shared.data.items[0].id,jobId);
+   assert.equal(shared.data.items[0].downloader_username,'alice');
+   assert.equal(shared.data.items[0].canManage,false);
+   assert.equal((await alice.json('/api/downloads/queue','GET',null,alice.p)).data.jobs[0].canManage,true);
+   const sharedRange=await bob.raw(`/api/library/stream/${jobId}`,'GET',null,null,{Range:'bytes=0-15'});
+   assert.equal(sharedRange.status,206);
+   assert.equal((await sharedRange.arrayBuffer()).byteLength,16);
+   assert.equal((await bob.json(`/api/downloads/queue/${jobId}`,'POST',{action:'delete'},bob.p)).status,404);
+   const sharedCast=await bob.json('/api/cast/session','POST',{kind:'library',id:jobId},bob.p);
+   assert.equal(sharedCast.status,200);
+   assert.equal((await fetch(base+sharedCast.data.path,{headers:{Range:'bytes=0-15'}})).status,206);
+   assert.equal((await alice.json(`/api/downloads/queue/${jobId}`,'POST',{action:'delete'},alice.p)).status,200);
+   assert.equal((await bob.raw(`/api/library/stream/${jobId}`)).status,404);
   assert.equal((await fetch(base+'/api/audiofix/probe?libraryId=1')).status,401);
   assert.equal((await alice.raw('/api/audiofix/probe?libraryId=999')).status,404);
   assert.equal((await bob.raw('/api/audiofix/stream?libraryId=999')).status,404);

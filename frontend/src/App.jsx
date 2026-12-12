@@ -286,6 +286,9 @@ export default function App() {
               episode: next.episode,
               episodeTitle: next.name,
               magnet: undefined,
+              localId: undefined,
+              localMediaId: undefined,
+              fileName: undefined,
               source: undefined,
               contentKey: undefined,
               sizeLabel: undefined,
@@ -345,9 +348,9 @@ export default function App() {
     try {
       const data = await api('/api/stream', {method:'POST',body:{link:source.link,season:spec.season,episode:spec.episode,contentKey:spec.contentKey}});
       const key = spec.contentKey || (spec.type==='tv' ? `tv:${spec.tmdbId}:s${spec.season}e${spec.episode}` : spec.type==='movie' ? `movie:${spec.tmdbId}` : data.contentKey);
-      await api('/api/downloads/queue',{method:'POST',body:{hash:data.hash,index:data.fileIndex,contentKey:key,
+      const result=await api('/api/downloads/queue',{method:'POST',body:{hash:data.hash,index:data.fileIndex,contentKey:key,
         title:spec.title||data.fileName,mediaType:spec.type||'raw',tmdbId:spec.tmdbId||null,season:spec.season,episode:spec.episode}});
-      notify('Added to the server download queue.');
+      notify(result.duplicate?'Already saved or queued on the server.':'Added to the server download queue.');
     } catch(e){notify(e.message);}
   },[notify]);
 

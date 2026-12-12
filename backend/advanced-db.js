@@ -56,9 +56,14 @@ CREATE TABLE IF NOT EXISTS server_settings (key TEXT PRIMARY KEY,value TEXT NOT 
 for (const ddl of [
   "ALTER TABLE profiles ADD COLUMN playback_quality TEXT NOT NULL DEFAULT 'auto'",
   'ALTER TABLE profiles ADD COLUMN bandwidth_mbps INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE download_jobs ADD COLUMN downloader_profile TEXT',
 ]) {
   try { db.exec(ddl); } catch(e) { if (!/duplicate column name/i.test(e.message)) throw e; }
 }
+db.exec(`UPDATE download_jobs SET downloader_profile=(SELECT name FROM profiles WHERE id=download_jobs.profile_id) WHERE downloader_profile IS NULL;
+CREATE INDEX IF NOT EXISTS idx_shared_download ON download_jobs(media_type,tmdb_id,season,episode);
+CREATE INDEX IF NOT EXISTS idx_shared_source ON download_jobs(hash,file_index);
+CREATE INDEX IF NOT EXISTS idx_shared_content ON download_jobs(content_key,status);`);
 // A worker interrupted by a restart can resume from its .part file.
 db.prepare("UPDATE download_jobs SET status = 'queued' WHERE status = 'running'").run();
 
@@ -85,14 +90,27 @@ export function updateServerOptions(raw) {
   for(const [k,v] of Object.entries(opts))putServerSetting(k,v);
   return opts;
 }
-export function insertDownload(p) {
-  const result=db.prepare(`INSERT INTO download_jobs(user_id,profile_id,hash,file_index,file_name,title,content_key,media_type,tmdb_id,season,episode,total_bytes)
-    VALUES(@userId,@profileId,@hash,@index,@fileName,@title,@contentKey,@mediaType,@tmdbId,@season,@episode,@totalBytes)`).run(p);
-  return getDownload(result.lastInsertRowid);
+export function findSharedDownload(p) {
+  const order=" ORDER BY CASE status WHEN 'ready' THEN 0 WHEN 'running' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END,id LIMIT 1";
+  if(p.mediaType==='movie'||p.mediaType==='tv')return db.prepare("SELECT * FROM download_jobs WHERE media_type=@mediaType AND tmdb_id=@tmdbId AND (@mediaType='movie' OR (season=@season AND episode=@episode))"+order).get({mediaType:p.mediaType,tmdbId:p.tmdbId,season:p.season??null,episode:p.episode??null});
+  return db.prepare("SELECT * FROM download_jobs WHERE hash=? AND file_index=?"+order).get(p.hash,p.index);
 }
+export const insertDownload=db.transaction(p=>{
+  const existing=findSharedDownload(p);
+  if(existing)return {job:existing,duplicate:true};
+  const result=db.prepare(`INSERT INTO download_jobs(user_id,profile_id,hash,file_index,file_name,title,content_key,media_type,tmdb_id,season,episode,total_bytes,downloader_profile)
+    VALUES(@userId,@profileId,@hash,@index,@fileName,@title,@contentKey,@mediaType,@tmdbId,@season,@episode,@totalBytes,(SELECT name FROM profiles WHERE id=@profileId))`).run(p);
+  return {job:getDownload(result.lastInsertRowid),duplicate:false};
+});
 export function getDownload(id) {return db.prepare('SELECT * FROM download_jobs WHERE id=?').get(id);}
-export function listDownloads(profileId) {return db.prepare('SELECT * FROM download_jobs WHERE profile_id=? ORDER BY id DESC LIMIT 100').all(profileId);}
-export function listReady(profileId) {return db.prepare("SELECT * FROM download_jobs WHERE profile_id=? AND status='ready' ORDER BY id DESC LIMIT 100").all(profileId);}
+const attributed="SELECT d.*,u.username AS downloader_username,COALESCE(d.downloader_profile,p.name) AS downloader_profile FROM download_jobs d LEFT JOIN users u ON u.id=d.user_id LEFT JOIN profiles p ON p.id=d.profile_id";
+export function listDownloads(userId) {return db.prepare(attributed+" WHERE d.status='ready' OR d.user_id=? ORDER BY d.id DESC").all(userId);}
+export function listReady({contentKey=null,mediaType=null,tmdbId=null}={}) {
+  return db.prepare(attributed+" WHERE d.status='ready' AND (? IS NULL OR d.content_key=?) AND (? IS NULL OR d.media_type=?) AND (? IS NULL OR d.tmdb_id=?) ORDER BY d.id DESC").all(contentKey,contentKey,mediaType,mediaType,tmdbId,tmdbId);
+}
+export function preserveProfileDownloads(userId,profileId,replacementId) {
+  db.prepare("UPDATE download_jobs SET downloader_profile=COALESCE(downloader_profile,(SELECT name FROM profiles WHERE id=?)),profile_id=? WHERE user_id=? AND profile_id=?").run(profileId,replacementId,userId,profileId);
+}
 export function nextQueuedDownload() {return db.prepare("SELECT * FROM download_jobs WHERE status='queued' ORDER BY id LIMIT 1").get();}
 export function updateDownload(id,patch) {
   const accepted=['status','downloaded_bytes','total_bytes','error'];

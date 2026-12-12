@@ -39,24 +39,24 @@ export function LibraryPage(){
   const load=useCallback(()=>api('/api/downloads/queue').then(d=>{setJobs(d.jobs||[]);setLoading(false);}).catch(e=>{setLoading(false);notify(e.message);}),[notify]);
   useEffect(()=>{load();const id=setInterval(load,3000);return()=>clearInterval(id);},[load]);
   const action=async(job,action)=>{
-    if(action==='delete'&&!window.confirm(t('Delete this saved file and its queue entry?')))return;
+    if(action==='delete'&&!window.confirm(t('Delete this saved file for everyone on the server?')))return;
     try{await api(`/api/downloads/queue/${job.id}`,{method:'POST',body:{action}});load();}catch(e){notify(e.message);}
   };
   const playLocal=job=>play({localId:job.id,type:job.media_type,title:job.title,contentKey:job.content_key,
     tmdbId:job.tmdb_id,season:job.season,episode:job.episode,fileName:job.file_name});
   return <main className="mx-auto max-w-6xl space-y-5 px-[4%] pb-24 pt-28">
-    <div><h1 className="text-3xl font-bold">{t('Local library and downloads')}</h1><p className="mt-2 text-sm text-white/60">{t('Saved on the StreamHub server, not on this device. One download runs at a time.')}</p></div>
+    <div><h1 className="text-3xl font-bold">{t('Local library and downloads')}</h1><p className="mt-2 text-sm text-white/60">{t('Shared across all accounts on the StreamHub server. Only the downloading account can manage its files.')}</p></div>
     <HandoffPanel onPlay={play}/>
     <section className={panel}><h2 className="mb-4 text-xl font-bold">{t('Server download queue')}</h2>
       {loading?<p>{t('Loading…')}</p>:jobs.length===0?<p className="text-white/60">{t('Nothing saved yet. Use Save on server while watching a video.')}</p>:<div className="space-y-3">
         {jobs.map(job=><div key={job.id} className="rounded-lg border border-white/10 bg-black/20 p-3 sm:p-4">
-          <div className="flex flex-wrap justify-between gap-3"><div className="min-w-0 flex-1"><p className="break-words font-semibold">{job.title}</p><p className="mt-1 break-words text-xs text-white/55">{job.file_name} · {t(job.status)} · {formatBytes(job.downloaded_bytes)} / {formatBytes(job.total_bytes)}</p>
+          <div className="flex flex-wrap justify-between gap-3"><div className="min-w-0 flex-1"><p className="mb-1 break-words text-xs font-medium text-white/70">{t('Downloaded by')}: {job.downloader_username||t('Unknown account')}{job.downloader_profile?` / ${job.downloader_profile}`:''}</p><p className="break-words font-semibold">{job.title}{job.media_type==='tv'?` · S${job.season}:E${job.episode}`:''}</p><p className="mt-1 break-words text-xs text-white/55">{job.file_name} · {t(job.status)} · {formatBytes(job.downloaded_bytes)} / {formatBytes(job.total_bytes)}</p>
             <div className="mt-2 h-1.5 rounded bg-white/15"><div className="h-full rounded bg-red-600" style={{width:`${job.total_bytes?Math.min(100,(job.downloaded_bytes/job.total_bytes)*100):0}%`}} /></div>
             {job.error&&<p className="mt-2 text-xs text-amber-300">{job.error}</p>}</div>
             <div className="flex flex-wrap items-center gap-2">{job.status==='ready'&&<button className={button} onClick={()=>playLocal(job)}>{t('Play')}</button>}
-              {['running','queued'].includes(job.status)&&<button className={button} onClick={()=>action(job,'pause')}>{t('Pause')}</button>}
-              {['paused','failed'].includes(job.status)&&<button className={button} onClick={()=>action(job,'resume')}>{t('Resume')}</button>}
-              <button className={button} onClick={()=>action(job,'delete')}>{t('Delete')}</button>
+              {job.canManage&&['running','queued'].includes(job.status)&&<button className={button} onClick={()=>action(job,'pause')}>{t('Pause')}</button>}
+              {job.canManage&&['paused','failed'].includes(job.status)&&<button className={button} onClick={()=>action(job,'resume')}>{t('Resume')}</button>}
+              {job.canManage&&<button className={button} onClick={()=>action(job,'delete')}>{t('Delete')}</button>}
             </div></div>
         </div>)}</div>}
     </section>

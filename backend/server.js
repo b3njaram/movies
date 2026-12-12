@@ -52,7 +52,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   getPlaybackSettings, savePlaybackSettings, getServerOptions, updateServerOptions,
-  insertDownload, getDownload, listDownloads, listReady, updateDownload, deleteDownload,
+  insertDownload, findSharedDownload, getDownload, listDownloads, listReady, updateDownload, deleteDownload, preserveProfileDownloads,
   monitorSummary, recordEvent, savePresence, listPresence, claimPresence, pollHandoff, removePresence,
 } from './advanced-db.js';
 import {validHash,validFileIndex,downloadName,convertOptions,deviceId,safeContentKey as safeAdvancedContentKey} from './advanced-rules.js';
@@ -136,7 +136,7 @@ app.get('/api/cast/media/:kind/:id', (req,res)=>{
   let file;
   if(claims.k==='library'){
     const job=getDownload(claims.i);
-    if(!job||job.user_id!==claims.u||job.profile_id!==claims.p)return res.sendStatus(404);
+    if(!job)return res.sendStatus(404);
     file=localFileStatus(job);
   }else{
     file=localMediaFile(claims.i)?.file;
@@ -271,7 +271,11 @@ app.delete('/api/profiles/:id', (req, res) => {
   if (!getProfile(req.user.id, id)) throw httpError(404, 'Profile not found.');
   if (listProfiles(req.user.id).length <= 1) throw httpError(400, 'You need at least one profile.');
   requireAccountPassword(req);
-  deleteProfile(req.user.id, id);
+  db.transaction(()=>{
+    const replacement=listProfiles(req.user.id).find(p=>p.id!==id);
+    preserveProfileDownloads(req.user.id,id,replacement.id);
+    deleteProfile(req.user.id,id);
+  })();
   clearActiveProfile(res);
   res.json({ ok: true });
 });
@@ -548,7 +552,7 @@ app.get('/api/subtitles/embedded/:kind/:id',withActiveProfile,wrap(async(req,res
     file=localMediaFile(req.params.id)?.file;
   }else if(req.params.kind==='library'){
     const job=getDownload(Number(req.params.id));
-    if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Video not found.');
+    if(!job)throw httpError(404,'Video not found.');
     if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
     file=localFileStatus(job);
   }else throw httpError(404,'Unknown subtitle source.');
@@ -992,8 +996,25 @@ async function allowedLibraryItems(profile,rows) {
   }));
   return checked.filter(Boolean);
 }
-app.get('/api/downloads/queue',withProfile,wrap(async(req,res)=>res.json({jobs:await allowedLibraryItems(req.profile,listDownloads(req.profile.id))})));
-app.get('/api/library',withProfile,wrap(async(req,res)=>res.json({items:await allowedLibraryItems(req.profile,listReady(req.profile.id))})));
+function libraryResponse(row,userId) {
+  const {hash,file_index,user_id,profile_id,...publicRow}=row;
+  return {...publicRow,canManage:user_id===userId};
+}
+app.get('/api/downloads/queue',withProfile,wrap(async(req,res)=>{
+  const rows=listDownloads(req.user.id).filter(row=>row.status!=='ready'||localFileStatus(row)||row.user_id===req.user.id);
+  const allowed=await allowedLibraryItems(req.profile,rows);
+  res.json({jobs:allowed.map(row=>libraryResponse(row,req.user.id))});
+}));
+app.get('/api/library',withProfile,wrap(async(req,res)=>{
+  const contentKey=req.query.contentKey===undefined?null:safeAdvancedContentKey(req.query.contentKey);
+  const mediaType=req.query.type===undefined?null:String(req.query.type);
+  const tmdbId=req.query.id===undefined?null:Number(req.query.id);
+  if(mediaType!==null&&!['movie','tv'].includes(mediaType))throw httpError(400,'Invalid media type.');
+  if(tmdbId!==null&&(!Number.isSafeInteger(tmdbId)||tmdbId<1))throw httpError(400,'Invalid title ID.');
+  const rows=listReady({contentKey,mediaType,tmdbId}).filter(row=>localFileStatus(row));
+  const allowed=await allowedLibraryItems(req.profile,rows);
+  res.json({items:allowed.map(row=>libraryResponse(row,req.user.id))});
+}));
 app.post('/api/downloads/queue',withProfile,wrap(async(req,res)=>{
   const b=req.body||{};
   const hash=validHash(b.hash),index=validFileIndex(b.index);
@@ -1001,7 +1022,15 @@ app.post('/api/downloads/queue',withProfile,wrap(async(req,res)=>{
   if(req.profile.maxAge<18&&!isGrantedHash(req.user.id,req.profile.id,hash))throw httpError(403,'This download is not approved for this profile.');
   if(!['movie','tv','raw'].includes(b.mediaType))throw httpError(400,'Invalid media type.');
   if(req.profile.maxAge<18)await enforceTitleRating(req.profile,b.mediaType,b.tmdbId);
-  const key=safeAdvancedContentKey(b.contentKey);
+  let key=safeAdvancedContentKey(b.contentKey);
+  const tmdbId=b.tmdbId==null?null:Number(b.tmdbId),season=b.season==null?null:Number(b.season),episode=b.episode==null?null:Number(b.episode);
+  if(b.mediaType!=='raw'){
+    if(!Number.isSafeInteger(tmdbId)||tmdbId<1)throw httpError(400,'Invalid title ID.');
+    if(b.mediaType==='tv'&&(!Number.isSafeInteger(season)||season<0||!Number.isSafeInteger(episode)||episode<1))throw httpError(400,'Invalid episode.');
+    key=b.mediaType==='movie'?`movie:${tmdbId}`:`tv:${tmdbId}:s${season}e${episode}`;
+  }
+  const identity={mediaType:b.mediaType,tmdbId,season,episode,hash,index};
+  if(findSharedDownload(identity))return res.status(200).json({duplicate:true});
   const info=await tsPost('/torrents',{action:'get',hash});
   const selected=(info.file_stats||[]).find(f=>Number(f.id)===index);
   if(!selected || !/\.(mp4|mkv|webm|avi|mov|ts|m4v)$/i.test(selected.path||selected.name||''))throw httpError(404,'Video file is no longer available.');
@@ -1009,14 +1038,16 @@ app.post('/api/downloads/queue',withProfile,wrap(async(req,res)=>{
   const length=Number(selected.length||0);
   if(!Number.isSafeInteger(length)||length<0||length>100*1024**3)throw httpError(400,'Invalid file length.');
   const title=String(b.title||name).trim().slice(0,180);
-  const job=insertDownload({userId:req.user.id,profileId:req.profile.id,hash,index,fileName:name,title,contentKey:key,
-    mediaType:b.mediaType,tmdbId:b.tmdbId?Number(b.tmdbId):null,season:b.season??null,episode:b.episode??null,totalBytes:length});
+  const {job,duplicate}=insertDownload({userId:req.user.id,profileId:req.profile.id,hash,index,fileName:name,title,contentKey:key,
+    mediaType:b.mediaType,tmdbId,season,episode,totalBytes:length});
+  if(duplicate)return res.status(200).json({duplicate:true});
   recordEvent('download_queued',req.profile.id);touch(hash);wakeDownloads();
-  res.status(201).json({job});
+  res.status(201).json({job:libraryResponse(job,req.user.id),duplicate:false});
 }));
-app.post('/api/downloads/queue/:id',withProfile,(req,res)=>{
+app.post('/api/downloads/queue/:id',withProfile,wrap(async(req,res)=>{
   const job=getDownload(Number(req.params.id));
-  if(!job||job.profile_id!==req.profile.id)return res.status(404).json({error:'Download not found.'});
+  if(!job||job.user_id!==req.user.id)return res.status(404).json({error:'Download not found.'});
+  if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
   const action=req.body?.action;
   if(action==='pause' && ['queued','running','failed'].includes(job.status)){
     updateDownload(job.id,{status:'paused'});cancelCurrent(job.id);
@@ -1026,7 +1057,7 @@ app.post('/api/downloads/queue/:id',withProfile,(req,res)=>{
     updateDownload(job.id,{status:'paused'});cancelCurrent(job.id);removeJobFiles(job);removeCompatible(job.id);deleteDownload(job.id);
   }else return res.status(400).json({error:'This action is not available for this download.'});
   res.json({ok:true});
-});
+}));
 // This action requires a currently unlocked adult profile and a saved video.
 // Receiver URLs expire after six hours; they never grant access to other files.
 app.post('/api/cast/session',withProfile,wrap(async(req,res)=>{
@@ -1036,7 +1067,7 @@ app.post('/api/cast/session',withProfile,wrap(async(req,res)=>{
   let file;
   if(kind==='library'){
     const job=getDownload(id);
-    if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Video not found.');
+    if(!job)throw httpError(404,'Video not found.');
     file=localFileStatus(job);
   }else file=localMediaFile(id)?.file;
   if(!file)throw httpError(404,'Video not found.');
@@ -1047,7 +1078,7 @@ app.post('/api/cast/session',withProfile,wrap(async(req,res)=>{
 
 app.get('/api/library/stream/:id',withActiveProfile,wrap(async(req,res)=>{
   const job=getDownload(Number(req.params.id));
-  if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)return res.sendStatus(404);
+  if(!job)return res.sendStatus(404);
   if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
   const file=localFileStatus(job);
   if(!file)return res.status(404).json({error:'Saved video not found.'});
@@ -1059,7 +1090,7 @@ app.get('/api/library/stream/:id',withActiveProfile,wrap(async(req,res)=>{
 // an independent fast-start MP4 once, then use Express's real byte ranges.
 app.post('/api/library/compatible/:id',withProfile,wrap(async(req,res)=>{
   const job=getDownload(Number(req.params.id));
-  if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Saved video not found.');
+  if(!job)throw httpError(404,'Saved video not found.');
   if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
   const file=localFileStatus(job);
   if(!file)throw httpError(404,'Saved video file missing.');
@@ -1073,7 +1104,7 @@ app.post('/api/library/compatible/:id',withProfile,wrap(async(req,res)=>{
 }));
 app.get('/api/library/compatible/:id',withActiveProfile,wrap(async(req,res)=>{
   const job=getDownload(Number(req.params.id));
-  if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Saved video not found.');
+  if(!job)throw httpError(404,'Saved video not found.');
   if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
   const source=localFileStatus(job);
   const file=source&&compatibleFile(job.id,source);
@@ -1086,7 +1117,7 @@ app.get('/api/video/convert',withActiveProfile,wrap(async(req,res)=>{
   let url;
   if(req.query.libraryId){
     const job=getDownload(Number(req.query.libraryId));
-    if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Saved video not found.');
+    if(!job)throw httpError(404,'Saved video not found.');
     if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
     url=localFileStatus(job);
     if(!url)throw httpError(404,'Saved video file missing.');
@@ -1228,7 +1259,7 @@ function summarizeProbe(info) {
 async function repairInput(req) {
   if(req.query.libraryId !== undefined){
     const job=getDownload(Number(req.query.libraryId));
-    if(!job||job.user_id!==req.user.id||job.profile_id!==req.profile.id)throw httpError(404,'Saved video not found.');
+    if(!job)throw httpError(404,'Saved video not found.');
     if(req.profile.maxAge<18)await enforceTitleRating(req.profile,job.media_type,job.tmdb_id);
     const url=localFileStatus(job);
     if(!url)throw httpError(404,'Saved video file missing.');
