@@ -798,11 +798,19 @@ app.get('/api/sources', withProfile, wrap(async (req, res) => {
   }
   // Spanish releases carry the Spanish title, so look that up when the profile prefers Spanish.
   let altTitles = [];
+  let anime = false;
   const tmdbId = parseInt(req.query.tmdbId, 10);
+  if (type === 'tv' && tmdbId && tmdbEnabled()) {
+    try {
+      const detail = approvedTitle || await getTitle(type, tmdbId);
+      anime = detail.genreIds?.includes(16) && detail.originalLanguage === 'ja';
+      if (detail.originalTitle && detail.originalTitle !== title) altTitles.push(detail.originalTitle);
+    } catch { /* normal TV query still works */ }
+  }
   if (req.profile.lang === 'es' && title && validType(type) && tmdbId && tmdbEnabled()) {
     try {
       const loc = await getLocalizedTitle(type, tmdbId, 'es-MX');
-      if (loc.title) altTitles = [loc.title];
+      if (loc.title && !altTitles.includes(loc.title)) altTitles.push(loc.title);
     } catch {
       /* searching with the original title still works */
     }
@@ -811,7 +819,7 @@ app.get('/api/sources', withProfile, wrap(async (req, res) => {
     prowlarrUrl: PROWLARR_URL,
     apiKey: PROWLARR_API_KEY,
     lang: req.profile.lang,
-    altTitles,
+    altTitles, anime,
     type: validType(type),
     title: approvedTitle?.title || (title ? String(title) : undefined),
     year: year ? String(year) : undefined,
@@ -947,7 +955,7 @@ app.post('/api/stream', withProfile, wrap(async (req, res) => {
   touch(hash);
 
   const info = resolved.file_stats?.length ? resolved : await waitForFiles(hash);
-  const file = pickPlayableFile(info.file_stats, season ?? null, episode ?? null);
+  const file = pickPlayableFile(info.file_stats, season ?? null, episode ?? null, info.title || '');
   if (!file) throw httpError(422, 'No video file matched this episode. This torrent may contain only subtitles, samples, or another episode.');
   // Grant access only after finding a playable file for this approved title.
   if (checkOnly !== true) recordEvent('playback_started',req.profile.id);
@@ -965,7 +973,7 @@ app.post('/api/stream', withProfile, wrap(async (req, res) => {
     // Stored so "Continue Watching" can reconnect to exactly this torrent later.
     magnet: originalMagnet || `magnet:?xt=urn:btih:${hash}`,
     torrentName: info.title || baseName,
-    release: describeRelease(info.title || baseName),
+    release: describeRelease(baseName),
     streamUrl: `/stream/${encodeURIComponent(baseName)}?link=${hash}&index=${file.id}&play`,
   });
 }));

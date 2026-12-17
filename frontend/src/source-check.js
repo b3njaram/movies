@@ -61,6 +61,27 @@ export function testVideoSample(url, signal, {doc=document, timeout=20000}={}) {
   });
 }
 
+// Use container audio-track metadata, never subtitle tracks or filename guesses.
+const languageCodes={en:'en',eng:'en',english:'en',de:'de',ger:'de',deu:'de',german:'de',deutsch:'de',es:'es',spa:'es',spanish:'es',ja:'ja',jpn:'ja',japanese:'ja',fr:'fr',fre:'fr',fra:'fr',it:'it',ita:'it',pt:'pt',por:'pt',ru:'ru',rus:'ru',ko:'ko',kor:'ko',zh:'zh',chi:'zh',zho:'zh',hi:'hi',hin:'hi',pl:'pl',pol:'pl',tr:'tr',tur:'tr'};
+export function audioLanguages(info){
+  if(!info||!Array.isArray(info.tracks)||!info.tracks.length)return null;
+  const known=[];
+  for(const track of info.tracks){
+    const raw=String(track.lang||'').trim().toLowerCase();
+    const code=raw==='es-419'||raw==='es-mx'?'es-lat':languageCodes[raw]||languageCodes[raw.split('-')[0]];
+    if(code&&!known.includes(code))known.push(code);
+  }
+  return known.length?known:['unknown'];
+}
+export function applyProbedLanguage(source, check, preference){
+  if(!check?.languages)return source;
+  const langs=check.languages;
+  const label=langs.map(l=>l==='unknown'?'UNKNOWN':l==='es-lat'?'ES·LAT':l.toUpperCase()).join('+');
+  const preferred=langs.some(l=>preference==='es'?l.startsWith('es'):l==='en');
+  const match=preferred?'preferred':langs.includes('unknown')?'unknown':'other';
+  const scoreFor=m=>({preferred:35,ok:5,unknown:-45,other:-120}[m]??0);
+  return {...source,lang:label,langs,langMatch:match,langAssumed:match==='unknown',langProbed:true,score:(source.score||0)-scoreFor(source.langMatch)+scoreFor(match)};
+}
 export async function scanSource(source,spec,{api,base='',signal,testSample=testVideoSample,createVideo=()=>document.createElement('video')}){
   let data;
   try{
@@ -72,23 +93,24 @@ export async function scanSource(source,spec,{api,base='',signal,testSample=test
     info=await boundedApi(api,`/api/audiofix/probe?hash=${encodeURIComponent(data.hash)}&index=${data.fileIndex}`,{},signal,25000);
   }catch{}
   if(signal.aborted)return {state:'uncertain'};
+  const languages=audioLanguages(info);
   const audioOK=audioSupported(info,createVideo());
   const repair=async()=>testSample(`${base}/api/audiofix/stream?hash=${encodeURIComponent(data.hash)}&index=${data.fileIndex}&t=0&a=${info.defaultTrack??0}`,signal,{timeout:30000});
   // The ordinary player prefers audio repair/remux for MKV and incompatible audio.
   let repairResult=null;
   if(info?.canFix && (/\.mkv$/i.test(data.fileName||'') || !audioOK || info.needsFix)){
     repairResult=await repair();
-    if(repairResult==='played')return {state:'repair'};
+    if(repairResult==='played')return {state:'repair',languages};
   }
   if(signal.aborted)return {state:'uncertain'};
   const direct=await testSample(data.streamUrl,signal);
-  if(direct==='played' && audioOK)return {state:'direct',reason:'Audio codec supported (muted test)'};
+  if(direct==='played' && audioOK)return {state:'direct',languages,reason:'Audio codec supported (muted test)'};
   if(!signal.aborted && info?.canFix && repairResult===null && direct!=='played'){
     repairResult=await repair();
-    if(repairResult==='played')return {state:'repair'};
+    if(repairResult==='played')return {state:'repair',languages};
   }
-  if(direct==='played')return {state:'uncertain',reason:'Video played; audio not verified'};
+  if(direct==='played')return {state:'uncertain',languages,reason:'Video played; audio not verified'};
   return direct==='failed' && (!info?.canFix || repairResult==='failed')
-    ? {state:'failed',reason:'No video decoded'}
-    : {state:'uncertain',reason:'Test timed out or autoplay was blocked'};
+    ? {state:'failed',languages,reason:'No video decoded'}
+    : {state:'uncertain',languages,reason:'Test timed out or autoplay was blocked'};
 }

@@ -1,5 +1,7 @@
 import crypto from 'crypto';
-import { httpError } from './tmdb.js';
+import {episodeEvidence,eligibleEpisodeRelease,matchesEpisode} from './episode-match.js';
+// Keep the search and release parser independent of the database-backed TMDB client.
+function httpError(status,message,code){return Object.assign(new Error(message),{status,...(code?{code}:{})});}
 import {isLikelyVideoRelease,isBrowserIncompatibleContainer} from './playback-selection.js';
 
 // ---------------------------------------------------------------------------
@@ -89,16 +91,25 @@ const LANG_RULES = [
   ['pl', /\b(polish|pol|lektor)\b/],
   ['tr', /\b(turkish|tur)\b/],
 ];
-const LANG_ORDER = ['en', 'es', 'es-lat', 'es-esp', 'fr', 'de', 'it', 'pt', 'ru', 'hi', 'ja', 'ko', 'zh', 'pl', 'tr', 'multi'];
+const LANG_ORDER = ['unknown', 'en', 'es', 'es-lat', 'es-esp', 'fr', 'de', 'it', 'pt', 'ru', 'hi', 'ja', 'ko', 'zh', 'pl', 'tr', 'multi'];
 const LANG_LABEL = {
-  en: 'EN', es: 'ES', 'es-lat': 'ES\u00b7LAT', 'es-esp': 'ES\u00b7ESP', fr: 'FR', de: 'DE', it: 'IT', pt: 'PT',
+  unknown: 'UNKNOWN', en: 'EN', es: 'ES', 'es-lat': 'ES\u00b7LAT', 'es-esp': 'ES\u00b7ESP', fr: 'FR', de: 'DE', it: 'IT', pt: 'PT',
   ru: 'RU', hi: 'HI', ja: 'JA', ko: 'KO', zh: 'ZH', pl: 'PL', tr: 'TR', multi: 'MULTI',
 };
 
-export function parseLanguages(name) {
+export function parseLanguages(name, title = '') {
   const spaced = ` ${String(name || '').toLowerCase().replace(/[._\-+[\](){}]+/g, ' ').replace(/\s+/g, ' ')} `;
   const marker = /\b(19\d\d|20\d\d)\b|\bs\d{1,2}(e\d{1,3})?\b|\b(2160p|1080[pi]|720p|480p|576p)\b/.exec(spaced);
-  let tail = marker ? spaced.slice(marker.index) : spaced;
+  // Prefer a known title boundary: German/English labels sometimes precede S01E01 or 1080p.
+  const normalizedTitle = normalize(title);
+  const titleIndex = normalizedTitle ? spaced.indexOf(' '+normalizedTitle+' ') : -1;
+  let tail = titleIndex >= 0 ? spaced.slice(titleIndex+normalizedTitle.length+1) : (marker ? spaced.slice(marker.index) : spaced);
+  // Explicit language tags before the season or resolution also matter.
+  if(titleIndex<0 && marker) {
+    const before=spaced.slice(0,marker.index);
+    const suffix=before.match(/(?:\b(?:german|deutsch|english|japanese|spanish|french|italian|russian|portuguese|dual|multi)\s+)+$/i);
+    if(suffix)tail=suffix[0]+tail;
+  }
 
   // language words that belong to SUBTITLES, not to the sound
   tail = tail
@@ -112,12 +123,12 @@ export function parseLanguages(name) {
 
   const dual = /\b(dual|dualaudio)\b/.test(tail);
   const multi = /\bmulti(audio|lang)?\b/.test(tail);
-  if (dual) found.add('en'); // "Dual" pairs the original (English) track with a local dub
+  if (dual || multi) found.add('multi'); // dual/multi does not prove English audio
   let assumed = false;
   if (!found.size) {
     if (multi) found.add('multi');
     else {
-      found.add('en'); // nothing stated: scene releases of Western titles are English
+      found.add('unknown'); // no audio language evidence
       assumed = true;
     }
   }
@@ -127,6 +138,7 @@ export function parseLanguages(name) {
 
 // How well a release's audio fits the viewer's preferred language ('en' | 'es').
 export function languageFit(p, pref) {
+  if (p.languages.includes('unknown')) return {score: -45, match: 'unknown'};
   const hasEn = p.languages.includes('en');
   const hasEs = p.languages.some((l) => l.startsWith('es'));
   const multi = p.languages.includes('multi');
@@ -141,7 +153,7 @@ export function languageFit(p, pref) {
   return { score: hasEs ? -90 : -120, match: 'other' };
 }
 
-export function parseRelease(name) {
+export function parseRelease(name, title = '') {
   const t = String(name || '').toLowerCase();
 
   let quality = 'SD';
@@ -177,23 +189,12 @@ export function parseRelease(name) {
   else if (/\b(dvdrip|dvd)\b/.test(t)) source = 'DVD';
   else if (/\bts\b/.test(t)) source = 'CAM';
 
-  const se = t.match(/\bs(\d{1,2})[ ._-]?e(\d{1,3})\b/);
-  const season = se ? Number(se[1]) : null;
-  const episode = se ? Number(se[2]) : null;
-
-  let pack = false;
-  let packSeason = null;
-  if (!se) {
-    const packMatch = t.match(/\bs(\d{1,2})\b/) || t.match(/season[ ._-]?(\d{1,2})\b/);
-    if (packMatch) {
-      pack = true;
-      packSeason = Number(packMatch[1]);
-    } else if (/\b(complete|collection|all[ .]seasons)\b/.test(t)) {
-      pack = true;
-    }
-  }
-
-  const lang = parseLanguages(name);
+  const evidence = episodeEvidence(name);
+  const season = evidence.kind === 'episode' ? evidence.season : null;
+  const episode = evidence.kind === 'episode' ? evidence.episode : null;
+  const pack = evidence.kind === 'pack';
+  const packSeason = pack ? evidence.season : null;
+  const lang = parseLanguages(name, title);
 
   return { quality, hevc, av1, h264, containerRisk, surround, aac, audio, remux, hdr, source, season, episode, pack, packSeason, ...lang };
 }
@@ -222,7 +223,7 @@ export function scoreRelease(p, seeders, sizeBytes, want = {}) {
   else if (seeders < 3) s -= 15;
 
   if (want.type === 'tv' && want.episode != null) {
-    if (p.season === want.season && p.episode === want.episode) s += 65;
+    if (matchesEpisode({kind:'episode',season:p.season,episode:p.episode},want.season,want.episode)) s += 65;
     else if (p.pack && p.packSeason === want.season) s -= 20; // prefer an exact episode over huge packs
     else if (p.pack && p.packSeason == null) s -= 10;
     else s -= 1000; // different episode / different season
@@ -245,7 +246,7 @@ function pad(n) {
   return String(n).padStart(2, '0');
 }
 
-function buildQueries({ type, title, altTitles = [], year, season, episode, q }) {
+export function buildQueries({ type, title, altTitles = [], year, season, episode, q, anime = false }) {
   if (q) return [q];
   const variants = titleVariants(title);
   const shortTitle = variants[variants.length - 1];
@@ -258,7 +259,10 @@ function buildQueries({ type, title, altTitles = [], year, season, episode, q })
   const sxx = `S${pad(season ?? 1)}`;
   const bases = [title, ...altTitles.filter((a) => a && normalize(a) !== normalize(title))];
   if (episode == null) return bases.map((n) => `${n} ${sxx}`);
-  return bases.flatMap((n) => [`${n} ${sxx}E${pad(episode)}`, `${n} ${sxx}`]);
+  // Anime releases frequently use episode-only numbering. Query it without
+  // weakening the exact episode filter below. Keep exact searches first.
+  const exact = bases.flatMap(n=>[`${n} ${sxx}E${pad(episode)}`,`${n} ${sxx}`]);
+  return [...new Set([...exact,...(anime&&Number(season??1)===1?bases.flatMap(n=>[`${n} - ${pad(episode)}`,`${n} Episode ${episode}`]):[])])];
 }
 
 function magnetFromHash(hash, name) {
@@ -334,7 +338,7 @@ async function runPool(tasks, limit) {
 
 export async function searchSources({ prowlarrUrl, apiKey, ...want }) {
   const queries = buildQueries(want);
-  const category = want.type === 'movie' ? '&categories=2000' : want.type === 'tv' ? '&categories=5000' : '';
+  const category = want.type === 'movie' ? '&categories=2000' : want.type === 'tv' ? (want.anime?'&categories=5000&categories=5070':'&categories=5000') : '';
   const deadline = Date.now() + TOTAL_MS;
 
   let raws = [];
@@ -350,7 +354,7 @@ export async function searchSources({ prowlarrUrl, apiKey, ...want }) {
     }
   } else {
     if (!indexers.length) throw httpError(404, 'No torrent indexers are enabled in Prowlarr. Add or enable one in Prowlarr → Indexers.');
-    const jobs = indexers.flatMap((ix) => queries.map((q) => ({ ix, q })));
+    const jobs = queries.flatMap((q) => indexers.map((ix) => ({ ix, q }))); // prioritize exact queries across all indexers
     const outcomes = await runPool(
       jobs.map((j) => async () => {
         const left = deadline - Date.now();
@@ -400,11 +404,9 @@ export async function searchSources({ prowlarrUrl, apiKey, ...want }) {
 
     if (variants.length && !titleMatches(raw.title, variants, want.type === 'movie' ? want.year : null)) continue;
 
-    const parsed = parseRelease(raw.title);
+    const parsed = parseRelease(raw.title, want.title);
     if (want.type === 'tv' && want.episode != null) {
-      const wrongEpisode = parsed.season != null && (parsed.season !== want.season || parsed.episode !== want.episode);
-      const wrongPack = parsed.pack && parsed.packSeason != null && parsed.packSeason !== want.season;
-      if (wrongEpisode || wrongPack) continue;
+      if (!eligibleEpisodeRelease(raw.title, want.season, want.episode)) continue;
     }
     const seeders = raw.seeders ?? 0;
     const score = want.type ? scoreRelease(parsed, seeders, raw.size, { ...want, lang: pref }) : seeders;

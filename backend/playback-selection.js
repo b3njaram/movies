@@ -1,3 +1,4 @@
+import {episodeEvidence,matchesEpisode} from './episode-match.js';
 // Pure source and torrent-file selection rules, shared by search and playback.
 // Never present subtitle/metadata-only releases as playable videos.
 const VIDEO_EXT = /\.(?:mp4|mkv|avi|mov|webm|m4v|ts|wmv)$/i;
@@ -20,7 +21,7 @@ export function isBrowserIncompatibleContainer(name) {
   return /\.(?:avi|wmv)$/i.test(String(name || '').trim());
 }
 
-export function pickPlayableFile(fileStats, season, episode) {
+export function pickPlayableFile(fileStats, season, episode, releaseTitle = '') {
   if (!Array.isArray(fileStats)) return null;
   const videos = fileStats
     .map(f => ({ ...f, path: String(f.path || f.name || '') }))
@@ -31,18 +32,21 @@ export function pickPlayableFile(fileStats, season, episode) {
   if (season == null || episode == null) return largest(videos);
   const s = Number(season), e = Number(episode);
   if (!Number.isSafeInteger(s) || !Number.isSafeInteger(e) || s < 0 || e < 1) return null;
-  const patterns = [
-    new RegExp(`s0*${s}[ ._-]*e0*${e}(?!\\d)`, 'i'),
-    new RegExp(`(?:^|[^\\d])0*${s}x0*${e}(?!\\d)`, 'i'),
-    new RegExp(`season[ ._-]*0*${s}[^\\d].*?(?:episode|ep|e)[ ._-]*0*${e}(?!\\d)`, 'i'),
-  ];
-  for (const re of patterns) {
-    const hits = videos.filter(f => re.test(f.path));
-    if (hits.length) return largest(hits);
-  }
-  // Multi-video season packs must contain an identifiable episode.
-  if (videos.length > 1) return null;
-  // A single video explicitly tagged as a DIFFERENT episode is not a valid fallback.
-  if (/\bs\d{1,2}[ ._-]*e\d{1,3}\b|\b\d{1,2}x\d{1,3}\b/i.test(videos[0].path)) return null;
-  return videos[0]; // old untagged single-file torrents remain usable
+  // Parse the actual filename, not its containing folder. A season-pack
+  // folder named S01E01 must not turn every file inside it into episode one.
+  const entries=videos.map(f=>({f,e:episodeEvidence(f.path.split(/[\\/]/).pop())}));
+  const hits=entries.filter(({f,e:ev})=>{
+    if(ev.kind!=='episode')return false;
+    if(ev.season!==null)return matchesEpisode(ev,s,e);
+    const parent=f.path.split(/[\\/]/).slice(0,-1).reverse().map(episodeEvidence).find(x=>x.kind==='pack'&&x.season!==null);
+    if(parent)return matchesEpisode({...ev,season:parent.season},s,e);
+    const release=episodeEvidence(releaseTitle);
+    if(release.kind==='pack'&&release.season!==null)return matchesEpisode({...ev,season:release.season},s,e);
+    return matchesEpisode(ev,s,e);
+  });
+  if(hits.length)return largest(hits.map(x=>x.f));
+  // Only trust an untagged singleton when the verified release name is an
+  // exact episode. No largest-file fallback for unknown or conflicting packs.
+  if(entries.length===1&&entries[0].e.kind==='unknown'&&matchesEpisode(episodeEvidence(releaseTitle),s,e))return entries[0].f;
+  return null;
 }

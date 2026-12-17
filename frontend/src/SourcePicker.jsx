@@ -1,7 +1,7 @@
 import { Localized } from './locale';
 import React, { useEffect, useState } from 'react';
 import { api, BASE } from './api';
-import { scanSource, serialSourceCheck } from './source-check';
+import { scanSource, serialSourceCheck, applyProbedLanguage } from './source-check';
 import { contentKeyOf } from './utils';
 import { useApp } from './context';
 import { DownloadIcon, PlayIcon, VolumeIcon, WarningIcon } from './Icons';
@@ -33,7 +33,7 @@ export function LangChip({ lang, langMatch, langAssumed, className = '' }) {
       className={cx('rounded border px-1.5 py-px text-[10px] font-bold leading-4', tone, langAssumed && 'opacity-70', className)}
       title={
         langAssumed
-          ? 'No language is stated in the release name, so it is assumed to be English'
+          ? 'No audio language is confirmed by the release name'
           : langMatch === 'other'
             ? 'Not in your preferred language'
             : 'Audio language'
@@ -103,6 +103,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
         <span className="line-clamp-2 break-all text-[13px] leading-snug text-white">{source.title}</span>
         <span className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#9a9a9a]">
           <LangChip lang={source.lang} langMatch={source.langMatch} langAssumed={source.langAssumed} />
+          {source.langProbed && <span>{t('Audio track metadata')}</span>}
           <span>{source.size}</span>
           <span className="text-emerald-400">▲ {source.seeders}</span>
           <span>{source.indexer}</span>
@@ -283,7 +284,7 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
         </div>
       )}
       <div className={cx('thin-scroll', !compact && 'max-h-[340px] overflow-y-auto')}>
-        {getRankedSources(state.results, contentKeyOf(spec)).map((s) => (
+        {getRankedSources(state.results.map(s=>applyProbedLanguage(s,checks[String(s.id)],lang)), contentKeyOf(spec)).map((s) => (
           <SourceRow key={s.id} source={s} onPick={onPick} onPickFix={onPickFix} onDownload={onDownload} onSave={onSave} check={checks[String(s.id)] || (!scanPaused && !suspended ? {state:'waiting'} : null)} status={statusOf ? statusOf(s) : null} compact={compact} />
         ))}
       </div>

@@ -145,6 +145,8 @@ export async function getTitle(type, id) {
 
     return {
       ...item,
+      originalTitle: d.original_name || d.original_title || null,
+      originalLanguage: d.original_language || null,
       genres: (d.genres || []).map((g) => g.name),
       tagline: d.tagline || '',
       runtime: type === 'movie' ? d.runtime || null : d.episode_run_time?.[0] || null,

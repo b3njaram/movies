@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {scanSource,audioSupported,serialSourceCheck} from '../src/source-check.js';
+import {scanSource,audioSupported,serialSourceCheck,applyProbedLanguage} from '../src/source-check.js';
 const signal=()=>new AbortController().signal;
 const media={hash:'a'.repeat(40),fileIndex:2,fileName:'movie.mp4',streamUrl:'/stream/movie'};
 const info={tracks:[{codec:'aac'}],defaultTrack:0,canFix:true,needsFix:false};
@@ -33,4 +33,11 @@ test('background checks are serialized and aborted queued work is skipped',async
  const second=serialSourceCheck(cancelled.signal,()=>order.push(99));
  const third=serialSourceCheck(signal(),()=>order.push(3));
  cancelled.abort();await Promise.resolve();release();await Promise.all([first,second,third]);assert.deepEqual(order,[1,2,3]);
+});
+
+test('actual German audio metadata overrides an English filename guess',async()=>{
+  const opts=setup(media,{...info,tracks:[{codec:'aac',lang:'deu'}]});
+  const check=await scanSource({link:'source'},{},opts);
+  const next=applyProbedLanguage({lang:'EN',langMatch:'preferred',score:200},check,'en');
+  assert.equal(next.lang,'DE');assert.equal(next.langMatch,'other');assert.ok(next.score<200);
 });
