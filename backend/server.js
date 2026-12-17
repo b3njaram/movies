@@ -805,6 +805,10 @@ app.get('/api/sources', withProfile, wrap(async (req, res) => {
       const detail = approvedTitle || await getTitle(type, tmdbId);
       anime = detail.genreIds?.includes(16) && detail.originalLanguage === 'ja';
       if (detail.originalTitle && detail.originalTitle !== title) altTitles.push(detail.originalTitle);
+      if (anime) {
+        const aliases = [...new Set(detail.alternativeTitles || [])].filter(a=>typeof a==='string'&&a.length<=160&&a!==title&&!altTitles.includes(a));
+        altTitles.push(...aliases.slice(0,3));
+      }
     } catch { /* normal TV query still works */ }
   }
   if (req.profile.lang === 'es' && title && validType(type) && tmdbId && tmdbEnabled()) {

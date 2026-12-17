@@ -106,7 +106,7 @@ export async function getTitle(type, id) {
     const append =
       type === 'movie'
         ? 'credits,videos,images,similar,release_dates'
-        : 'credits,videos,images,similar,content_ratings';
+        : 'credits,videos,images,similar,content_ratings,alternative_titles';
     const d = await tmdbFetch(`/${type}/${id}`, {
       append_to_response: append,
       include_image_language: 'en,null',
@@ -147,6 +147,9 @@ export async function getTitle(type, id) {
       ...item,
       originalTitle: d.original_name || d.original_title || null,
       originalLanguage: d.original_language || null,
+      // TMDB alternative names can include the romanized Japanese title used
+      // by anime indexes, not just the localized English display title.
+      alternativeTitles: type==='tv' ? (d.alternative_titles?.results||[]).filter(a=>['JP','US','GB','MX'].includes(a.iso_3166_1)).map(a=>a.title).filter(Boolean) : [],
       genres: (d.genres || []).map((g) => g.name),
       tagline: d.tagline || '',
       runtime: type === 'movie' ? d.runtime || null : d.episode_run_time?.[0] || null,

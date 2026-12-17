@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {episodeEvidence,eligibleEpisodeRelease} from '../episode-match.js';
-import {parseLanguages,buildQueries,languageFit} from '../sources.js';
+import {parseLanguages,buildQueries,languageFit,titleMatches,titleVariants} from '../sources.js';
 test('strict matching includes anime and alternative numbering',()=>{
   assert.equal(eligibleEpisodeRelease('Anime - 04 [1080p]',1,1),false);
   assert.equal(eligibleEpisodeRelease('Anime - 04 [1080p]',1,4),true);
@@ -21,4 +21,11 @@ test('language claims are evidence-based, not assumed English',()=>{
 });
 test('anime search includes episode-only queries',()=>{
   assert.ok(buildQueries({type:'tv',title:'Anime',season:1,episode:4,anime:true}).includes('Anime - 04'));
+});
+
+test('Unicode anime titles and romanized aliases remain searchable',()=>{
+  assert.equal(titleMatches('[Group] 呪術廻戦 - 04 [1080p]',titleVariants('呪術廻戦')),true);
+  assert.equal(titleMatches('[Group] 呪術廻戦 - 04 [1080p]',titleVariants('鬼滅の刃')),false);
+  const queries=buildQueries({type:'tv',title:'Jujutsu Kaisen',altTitles:['呪術廻戦'],season:1,episode:4,anime:true});
+  assert.ok(queries.includes('呪術廻戦 - 04'));
 });

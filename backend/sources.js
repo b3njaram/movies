@@ -41,7 +41,8 @@ export function normalize(s) {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9]+/g, ' ')
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
     .trim();
 }
 
@@ -261,8 +262,10 @@ export function buildQueries({ type, title, altTitles = [], year, season, episod
   if (episode == null) return bases.map((n) => `${n} ${sxx}`);
   // Anime releases frequently use episode-only numbering. Query it without
   // weakening the exact episode filter below. Keep exact searches first.
-  const exact = bases.flatMap(n=>[`${n} ${sxx}E${pad(episode)}`,`${n} ${sxx}`]);
-  return [...new Set([...exact,...(anime&&Number(season??1)===1?bases.flatMap(n=>[`${n} - ${pad(episode)}`,`${n} Episode ${episode}`]):[])])];
+  const exact = bases.map(n=>`${n} ${sxx}E${pad(episode)}`);
+  const numbered=anime&&Number(season??1)===1?bases.flatMap(n=>[`${n} - ${pad(episode)}`,`${n} Episode ${episode}`]):[];
+  // Episode-specific queries should run ahead of broad season packs.
+  return [...new Set([...exact,...numbered,...bases.map(n=>`${n} ${sxx}`)])];
 }
 
 function magnetFromHash(hash, name) {
