@@ -276,8 +276,8 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
       )}
       {!state.loading && state.results.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 text-xs text-white/60">
-          <span>{scanPaused ? t('Playback testing paused') : `${t('Playback tests')}: ${checked}/${state.results.length}`}</span>
-          <button type="button" className="rounded border border-white/30 px-2 py-1 hover:bg-white/10" onClick={()=>setScanPaused(v=>!v)}>
+          <span>{(scanPaused || suspended) ? t('Playback testing paused') : `${t('Playback tests')}: ${checked}/${state.results.length}`}</span>
+          <button type="button" disabled={suspended} className="rounded border border-white/30 px-2 py-1 hover:bg-white/10 disabled:opacity-50" onClick={()=>setScanPaused(v=>!v)}>
             {t(scanPaused ? 'Restart tests' : 'Pause tests')}
           </button>
           <p className="w-full">{t('Short muted tests on this browser; full playback and audible sound are not guaranteed.')}</p>

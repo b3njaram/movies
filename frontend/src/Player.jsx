@@ -107,6 +107,8 @@ export default function Player({ spec, onClose, onNext }) {
   const failedRef = useRef(new Set()); // source links that connected but would not play
   const currentLinkRef = useRef(null); // the source currently being played
   const playedRef = useRef(false); // has this source produced picture yet?
+  const playIntentRef = useRef(true);
+  const recoveryPositionRef = useRef(null);
   const lastAdvanceRef = useRef(Date.now());
   const lastAbsRef = useRef(0);
   const softRetryRef = useRef(0);
@@ -118,6 +120,7 @@ export default function Player({ spec, onClose, onNext }) {
   const [errorText, setErrorText] = useState('');
   const [stream, setStream] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  const [mediaReload, setMediaReload] = useState(0);
   const [forced, setForced] = useState(spec.source || null);
   const [pickerOpen, setPickerOpen] = useState(false);
   // log of the sources this viewing has tried and what happened to each
@@ -407,6 +410,7 @@ export default function Player({ spec, onClose, onNext }) {
     resumedRef.current = false;
     seekingRef.current = false;
     playedRef.current = false;
+    playIntentRef.current = true;
     lastAdvanceRef.current = Date.now();
     lastAbsRef.current = 0;
     softRetryRef.current = 0;
@@ -418,6 +422,7 @@ export default function Player({ spec, onClose, onNext }) {
     (async () => {
       setPhase('resolving');
       setStream(null);
+      setStats(null);
       streamRef.current = null;
       setErrorText('');
       setBuffering(true);
@@ -440,8 +445,11 @@ export default function Player({ spec, onClose, onNext }) {
               : 'Finding the best source…'
       );
 
+      const recoveryPosition = recoveryPositionRef.current;
+      recoveryPositionRef.current = null;
       resumeAtRef.current = 0;
-      if (!spec.startOver && contentKey) {
+      if (recoveryPosition != null) resumeAtRef.current = recoveryPosition;
+      else if (!spec.startOver && contentKey) {
         try {
           const p = await api(`/api/progress/get?contentKey=${encodeURIComponent(contentKey)}`);
           if (cancelled) return;
@@ -602,7 +610,7 @@ export default function Player({ spec, onClose, onNext }) {
 
       const { data, src } = result;
       currentLinkRef.current = result.link;
-      if (!contentKey) {
+      if (!contentKey && recoveryPosition == null) {
         try {
           const p = await api(`/api/progress/get?contentKey=${encodeURIComponent(data.contentKey)}`);
           if (cancelled) return;
@@ -739,68 +747,81 @@ export default function Player({ spec, onClose, onNext }) {
     [markAttempt]
   );
 
+  // Watch the actual playhead, not just metadata, readyState, or onPlaying.
+  // A browser may decode a single frame, stall during the initial seek, or
+  // leave play() pending without ever starting progress reporting.
   useEffect(() => {
     if (phase !== 'ready' || !videoSrc) return undefined;
-    const t = setTimeout(() => {
-      if (!playedRef.current && (videoRef.current?.readyState || 0) < 2 && !failCurrent('No picture arrived within 45 seconds')) {
-        setPhase('error');setErrorText('Video preparation timed out. Retry or use compatible video.');
-      }
-    }, STARTUP_TIMEOUT_MS);
-    return () => clearTimeout(t);
-  }, [phase, videoSrc, failCurrent]);
-
-  // Self-healing: retry a silent stream once before switching automatic sources.
-  // Preserve the exact viewing timestamp; manual choices never silently switch.
-  useEffect(() => {
-    if (phase !== 'ready' || !videoSrc) return undefined;
+    lastAdvanceRef.current = Date.now();
     const id = setInterval(() => {
       const v = videoRef.current;
-      if (!v || !v.readyState || !canReport.current) return;
+      if (!v) return;
       const now = Date.now();
-      const outcome = decideStall({now,lastProgress:lastAdvanceRef.current,softAt:softRetryRef.current,
-        paused:v.paused,seeking:v.seeking,forced:!!forcedRef.current,local:!!streamRef.current?.localId,
-        failures:failedRef.current.size,maxFailures:MAX_FALLBACKS});
+      if (document.hidden) {
+        lastAdvanceRef.current = now;
+        if(softRetryRef.current)softRetryRef.current=now;
+        return;
+      }
+      const outcome = decideStall({
+        now,lastProgress:lastAdvanceRef.current,softAt:softRetryRef.current,
+        paused:!playIntentRef.current,ended:v.ended,seeking:v.seeking||seekingRef.current,
+        started:playedRef.current,startupMs:STARTUP_TIMEOUT_MS,
+        forced:!!forcedRef.current,local:!streamRef.current?.hash||!currentLinkRef.current,
+        failures:failedRef.current.size,maxFailures:MAX_FALLBACKS,
+      });
       if (outcome === 'none') return;
-      const at=baseRef.current+v.currentTime;
+      // Preserve the pending resume target if metadata or the initial seek never completed.
+      const at = (!resumedRef.current || seekingRef.current)
+        ? resumeAtRef.current
+        : Math.max(0,baseRef.current+(Number(v.currentTime)||0));
       resumeAtRef.current=at;
       lastPos.current={t:at,d:durRef.current};
       if (outcome === 'retry') {
         softRetryRef.current=now;
         setBuffering(true);
         setMessage('Playback stalled — reconnecting…');
-        if (fixOnRef.current || convertRef.current) {
-          if(convertRef.current) setConvertOffset(Math.floor(at));
-          else setFixOffset(Math.floor(at));
-        } else {
-          resumedRef.current=false;
-          v.load();
-        }
+        seekingRef.current=false;
+        lastAbsRef.current=at;
+        if (convertRef.current) setConvertOffset(Math.floor(at));
+        else if (fixOnRef.current) setFixOffset(Math.floor(at));
+        else resumedRef.current=false;
+        // Remount even when a converted URL and offset are unchanged (especially t=0).
+        setMediaReload(n=>n+1);
       } else if (outcome === 'switch' && currentLinkRef.current) {
         failedRef.current.add(currentLinkRef.current);
         markAttempt(currentLinkRef.current,{status:'failed',reason:'Playback stalled after reconnect'});
+        recoveryPositionRef.current=at;
         reportNow();
         setAttempt(n=>n+1);
-      } else if (outcome === 'notify') {
+      } else {
         setPhase('error');
         setErrorText('Playback stalled. Retry this source or choose another in Sources.');
       }
-    },4000);
+    }, 2000);
     return()=>clearInterval(id);
-  },[phase,videoSrc,markAttempt,reportNow]);
+  },[phase,videoSrc,mediaReload,markAttempt,reportNow]);
 
   // Peer / speed readout (also tells the server this stream is still in use).
   useEffect(() => {
     if (phase !== 'ready' || !stream?.hash) return undefined;
-    let alive = true;
-    const poll = () =>
-      api(`/api/stats/${stream.hash}`)
-        .then((s) => alive && setStats(s))
-        .catch(() => {});
+
+    let alive = true, timer;
+    const poll = async () => {
+      try {
+        const s=await api(`/api/stats/${stream.hash}`,{
+          signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(7000):undefined
+        });
+        if(alive)setStats(s);
+      } catch {
+        if(alive)setStats(null);
+      } finally {
+        if(alive)timer=setTimeout(poll,3000);
+      }
+    };
     poll();
-    const t = setInterval(poll, 3000);
     return () => {
       alive = false;
-      clearInterval(t);
+      clearTimeout(timer);
     };
   }, [phase, stream?.hash]);
 
@@ -874,8 +895,20 @@ export default function Player({ spec, onClose, onNext }) {
   const toggle = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
-    if (v.paused) v.play().catch(() => {});
-    else v.pause();
+    if (v.paused) {
+      playIntentRef.current=true;
+      lastAdvanceRef.current=Date.now();
+      softRetryRef.current=0;
+      v.play().catch(e=>{
+        if(videoRef.current===v && e?.name==='NotAllowedError'){
+          playIntentRef.current=false;setPlaying(false);setBuffering(false);
+        }
+      });
+    } else {
+      playIntentRef.current=false;
+      softRetryRef.current=0;
+      v.pause();
+    }
   }, []);
 
   // Jump to an absolute position (seconds). In audio-fix mode a jump outside what has already been
@@ -927,8 +960,8 @@ export default function Player({ spec, onClose, onNext }) {
           if(fresh){
             const actual=baseRef.current+v.currentTime;
             if(Math.abs(actual-position)>4 && !v.seeking)seekTo(position);
-            if(room.playing&&v.paused&&!v.ended)v.play().catch(()=>{});
-            if(!room.playing&&!v.paused)v.pause();
+            if(room.playing&&v.paused&&!v.ended){playIntentRef.current=true;v.play().catch(()=>{});}
+            if(!room.playing){playIntentRef.current=false;if(!v.paused)v.pause();}
           }
         }
       }catch(e){if(active&&[403,404].includes(e.status)){setPartyCode(null);notify(t('Watch party ended or expired.'));}}
@@ -1163,24 +1196,36 @@ export default function Player({ spec, onClose, onNext }) {
     const v = e.currentTarget;
     if (!fixOnRef.current && !convertRef.current) setDuration(v.duration);
     const r = resumeAtRef.current;
-    if (!resumedRef.current && !fixOnRef.current && !convertRef.current && r > 10 && Number.isFinite(v.duration) && r < v.duration - 15) {
+    if (!resumedRef.current && !fixOnRef.current && !convertRef.current && r > 0.25 && Number.isFinite(v.duration) && r < v.duration - 0.25) {
       seekingRef.current = true;
       v.currentTime = r;
     }
     resumedRef.current = true;
     v.playbackRate = rate;
-    v.play().catch(() => setBuffering(false));
+    if(playIntentRef.current)v.play().catch(e=>{
+      if(videoRef.current!==v)return;
+      // iOS can require a tap. Do not turn an autoplay-policy rejection into
+      // a network retry loop; let the explicit play button resume it.
+      if(e?.name==='NotAllowedError'){
+        playIntentRef.current=false;setPlaying(false);setBuffering(false);
+      }
+    });
   };
 
   const onTimeUpdate = (e) => {
     const v = e.currentTarget;
     const base = baseRef.current;
     const abs = base + v.currentTime;
-    if (abs > lastAbsRef.current + 0.2 || abs < lastAbsRef.current - 1) {
+
+    // Seeking or metadata changes alone do not count as playback progress.
+    if (!v.seeking && !seekingRef.current && !v.paused && abs > lastAbsRef.current + 0.2) {
       lastAdvanceRef.current = Date.now();
-      if (abs > lastAbsRef.current + 0.2) softRetryRef.current = 0;
+      softRetryRef.current = 0;
+      lastAbsRef.current = abs;
+    } else if (abs < lastAbsRef.current - 1) {
+      lastAbsRef.current = abs;
     }
-    lastAbsRef.current = abs;
+    if (!resumedRef.current || seekingRef.current) return;
     setTime(abs);
     const d = (fixOnRef.current || convertRef.current) ? durRef.current : Number.isFinite(v.duration) ? v.duration : 0;
     lastPos.current = { t: abs, d };
@@ -1345,10 +1390,10 @@ export default function Player({ spec, onClose, onNext }) {
       </aside>}
       {videoSrc && phase === 'ready' && (
         <video
-          key={videoSrc}
+          key={`${videoSrc}:${mediaReload}`}
           ref={videoRef}
           src={videoSrc}
-          autoPlay
+          autoPlay={playIntentRef.current}
           playsInline
           disablePictureInPicture={false}
           className="absolute inset-0 h-full w-full bg-black object-contain"
@@ -1359,9 +1404,9 @@ export default function Player({ spec, onClose, onNext }) {
             if (!fixOnRef.current && !convertRef.current) setDuration(e.currentTarget.duration);
           }}
           onTimeUpdate={onTimeUpdate}
-          onPlay={() => setPlaying(true)}
+          onPlay={() => {playIntentRef.current=true;setPlaying(true);}}
           onPlaying={() => {
-            lastAdvanceRef.current=Date.now();
+            if (!playedRef.current && !softRetryRef.current) lastAdvanceRef.current=Date.now();
             if (!playedRef.current && currentLinkRef.current) {
               markAttempt(currentLinkRef.current, { status: 'playing', reason: '' });
               setNowPlaying(currentLinkRef.current);
@@ -1372,18 +1417,26 @@ export default function Player({ spec, onClose, onNext }) {
             setBuffering(false);
             if (!seekingRef.current) canReport.current = true;
           }}
-          onPause={() => {
+          onPause={(e) => {
+            const v=e.currentTarget;
+            if(videoRef.current!==v)return;
+            // Custom controls record pause intent themselves. Native full-screen
+            // and picture-in-picture controls can also pause playback.
+            if(v.webkitDisplayingFullscreen || document.pictureInPictureElement===v){
+              playIntentRef.current=false;softRetryRef.current=0;
+            }
             setPlaying(false);
             reportNow();
           }}
-          onSeeking={() => setBuffering(true)}
-          onSeeked={() => {
+          onSeeking={() => {setBuffering(true);lastAdvanceRef.current=Date.now();}}
+          onSeeked={(e) => {
             seekingRef.current = false;
+            lastAbsRef.current=baseRef.current+e.currentTarget.currentTime;
             setBuffering(false);
             if (!videoRef.current?.paused) canReport.current = true;
           }}
           onWaiting={() => setBuffering(true)}
-          onCanPlay={() => setBuffering(false)}
+          onCanPlay={() => {if(!playIntentRef.current || !softRetryRef.current)setBuffering(false);}}
           onEnded={onEnded}
           onError={onVideoError}
         >
@@ -1784,6 +1837,7 @@ export default function Player({ spec, onClose, onNext }) {
           spec={spec}
           attempts={attempts}
           preloaded={searched}
+          suspended={phase==='ready'}
           statusOf={statusOf}
           onClose={() => setPickerOpen(false)}
           onPick={(source) => {

@@ -51,7 +51,7 @@ function AttemptRow({ a, index, onDownload, onDownloadCurrent }) {
 }
 
 // A side panel, not a modal: the video keeps playing (and keeps its shortcuts) while it is open.
-export default function SourcesDrawer({ spec, attempts, preloaded, statusOf, onClose, onPick, onPickFix, onDownload, onDownloadCurrent }) {
+export default function SourcesDrawer({ spec, attempts, preloaded, suspended, statusOf, onClose, onPick, onPickFix, onDownload, onDownloadCurrent }) {
   return (
     <aside
       role="complementary"
@@ -87,6 +87,7 @@ export default function SourcesDrawer({ spec, attempts, preloaded, statusOf, onC
             <SourcePicker
               spec={spec}
               preloaded={preloaded}
+              suspended={suspended}
               statusOf={statusOf}
               showLang={false}
               compact

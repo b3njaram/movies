@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import {createSingleFlight} from './single-flight.js';
 import {streamFfmpeg} from './ffmpeg-stream.js';
 import {compatibleFile,prepareCompatible,removeCompatible} from './saved-mp4.js';
 import {castSecret,signCastToken,verifyCastToken,castSupportedPath} from './cast-token.js';
@@ -839,6 +840,7 @@ app.get('/api/sources', withProfile, wrap(async (req, res) => {
 // TorrServer
 // ---------------------------------------------------------------------------
 
+const prepareOnce=createSingleFlight();
 const touched = new Map(); // hash -> last time a client showed interest
 const touch = (hash) => touched.set(hash, Date.now());
 setDownloadTouch(touch);
@@ -953,12 +955,16 @@ app.post('/api/stream', withProfile, wrap(async (req, res) => {
     throw httpError(403,'This source was not approved for this restricted profile. Search the title first.');
   }
 
-  const resolved = await addToTorrServer(await resolveLink(link));
-  const hash = resolved.hash;
-  if (!hash) throw httpError(502, 'TorrServer did not return a torrent hash.');
+  // Share only concurrent metadata work for the identical link. Profile
+  // authorization and episode/file selection still run for each request.
+  const {hash,info}=await prepareOnce(String(link).trim(),async()=>{
+    const resolved=await addToTorrServer(await resolveLink(link));
+    const hash=resolved.hash;
+    if(!hash)throw httpError(502,'TorrServer did not return a torrent hash.');
+    touch(hash);
+    return {hash,info:resolved.file_stats?.length?resolved:await waitForFiles(hash)};
+  });
   touch(hash);
-
-  const info = resolved.file_stats?.length ? resolved : await waitForFiles(hash);
   const file = pickPlayableFile(info.file_stats, season ?? null, episode ?? null, info.title || '');
   if (!file) throw httpError(422, 'No video file matched this episode. This torrent may contain only subtitles, samples, or another episode.');
   // Grant access only after finding a playable file for this approved title.
@@ -985,7 +991,9 @@ app.post('/api/stream', withProfile, wrap(async (req, res) => {
 app.get('/api/stats/:hash', withActiveProfile, requireGrantedFile, wrap(async (req, res) => {
   const hash = String(req.params.hash);
   touch(hash);
-  const t = await tsPost('/torrents', { action: 'get', hash }).catch(() => ({}));
+  // An unavailable status response is not evidence of zero peers or throughput.
+  const t = await tsPost('/torrents', { action: 'get', hash }, 5000);
+  if (!t || !Object.keys(t).length) throw httpError(502, 'Torrent status unavailable.');
   const s = t.torrent_status || t;
   res.json({
     activePeers: s.active_peers ?? 0,
