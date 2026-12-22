@@ -74,5 +74,13 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y ffmpeg
       - name: Verify real MKV to seekable MP4 conversion
         run: node --test backend/test/saved-mp4.test.js
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install frontend for hybrid playback browser test
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Real hybrid playback and torrent fallback in Chromium
+        run: python tests/test_hybrid_browser.py
       - name: Real offline PWA roundtrip in Chromium
         run: python tests/test_offline_browser.py

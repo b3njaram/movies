@@ -325,6 +325,7 @@ export default function App() {
   // file download. If anything is wrong the user is told before the download starts.
   const download = useCallback(
     async (source, spec = {}) => {
+      if(source.kind==='http')return notify('Downloads are not available for this HTTP source.');
       try {
         notify('Preparing download\u2026');
         const d = await api('/api/stream', { method: 'POST', body: { link: source.link, season: spec.season, episode: spec.episode } });
@@ -345,6 +346,7 @@ export default function App() {
 
   // Server-side storage is opt-in; browser downloads remain available.
   const saveToLibrary = useCallback(async (source, spec = {}) => {
+    if(source.kind==='http')return notify('Downloads are not available for this HTTP source.');
     try {
       const data = await api('/api/stream', {method:'POST',body:{link:source.link,season:spec.season,episode:spec.episode,contentKey:spec.contentKey}});
       const key = spec.contentKey || (spec.type==='tv' ? `tv:${spec.tmdbId}:s${spec.season}e${spec.episode}` : spec.type==='movie' ? `movie:${spec.tmdbId}` : data.contentKey);

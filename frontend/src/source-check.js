@@ -1,3 +1,4 @@
+import {attachHls,isHttpSource} from './http-playback.js';
 // Keep background media checks sequential across all source pickers in this tab.
 let tail = Promise.resolve();
 export function serialSourceCheck(signal, run) {
@@ -28,23 +29,26 @@ async function boundedApi(api, path, options, signal, ms) {
 
 // A muted media element uses the real browser decoder and same streaming URL
 // as the player. It is torn down immediately on success, timeout or cancellation.
-export function testVideoSample(url, signal, {doc=document, timeout=20000}={}) {
+export function testVideoSample(url, signal, {doc=document, timeout=20000,format=null}={}) {
   if (signal.aborted) return Promise.resolve('uncertain');
   return new Promise(resolve=>{
     const video=doc.createElement('video');
     video.muted=true;video.defaultMuted=true;video.playsInline=true;
     video.preload='auto';video.setAttribute('aria-hidden','true');
     video.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.01;pointer-events:none;';
-    let done=false, timer, tick;
+    let done=false, timer, tick,detach=()=>{};
     const finish=result=>{
       if(done)return;done=true;
       clearTimeout(timer);clearInterval(tick);
       signal.removeEventListener('abort',abort);
       video.removeEventListener('error',failed);
+      video.removeEventListener('loadedmetadata',playSample);
+      detach();
       try{video.pause();video.removeAttribute('src');video.load();}catch{}
       video.remove();resolve(result);
     };
     const abort=()=>finish('uncertain'), failed=()=>finish('failed');
+    const playSample=()=>Promise.resolve(video.play()).catch(e=>finish(e?.name==='NotAllowedError'||e?.name==='AbortError'?'uncertain':'failed'));
     signal.addEventListener('abort',abort,{once:true});
     video.addEventListener('error',failed,{once:true});
     timer=setTimeout(()=>finish('uncertain'),timeout);
@@ -55,8 +59,11 @@ export function testVideoSample(url, signal, {doc=document, timeout=20000}={}) {
       }
     },250);
     try{
-      doc.body.appendChild(video);video.src=url;
-      Promise.resolve(video.play()).catch(e=>finish(e?.name==='NotAllowedError'||e?.name==='AbortError'?'uncertain':'failed'));
+      doc.body.appendChild(video);
+      if(format==='hls'){
+        video.addEventListener('loadedmetadata',playSample,{once:true});
+        detach=attachHls(video,url,{onFatal:failed});
+      }else{video.src=url;playSample();}
     }catch{finish('uncertain');}
   });
 }
@@ -83,6 +90,11 @@ export function applyProbedLanguage(source, check, preference){
   return {...source,lang:label,langs,langMatch:match,langAssumed:match==='unknown',langProbed:true,score:(source.score||0)-scoreFor(source.langMatch)+scoreFor(match)};
 }
 export async function scanSource(source,spec,{api,base='',signal,testSample=testVideoSample,createVideo=()=>document.createElement('video')}){
+  if(isHttpSource(source)){
+    const result=await testSample(source.streamUrl,signal,{format:source.format,timeout:12000});
+    return result==='played'?{state:'direct',reason:'Video played; audio not verified'}:
+      result==='failed'?{state:'failed',reason:'No video decoded'}:{state:'uncertain',reason:'Test timed out or autoplay was blocked'};
+  }
   let data;
   try{
     data=await boundedApi(api,'/api/stream',{method:'POST',body:{link:source.link,season:spec.season,episode:spec.episode,checkOnly:true}},signal,65000);

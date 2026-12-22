@@ -257,3 +257,7 @@ The GitHub Actions workflow builds the frontend and checks the tests on pushes a
 ## Phase 3: Advanced streaming
 
 Features: persistent server download queue and profile-owned local library; opt-in single-session 480p/720p H.264/AAC conversion; per-profile preferred quality and direct stream bandwidth limits; admin monitoring, quotas and online SQLite backups; active-profile device playback handoff. Full behavior and safe-upgrade instructions: [Advanced streaming](docs/advanced-streaming.md). No new environment variables or Docker mounts required.
+
+## Hybrid HTTP/HLS playback
+
+See [HTTP/HLS-first playback](docs/hybrid-streaming.md) for automatic direct-source priority, provider configuration, fallback and limitations. No external HTTP provider is enabled until configured by an administrator.

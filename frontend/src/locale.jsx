@@ -3,6 +3,23 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from '
 // Literal English messages are the keys. Missing keys display English rather
 // than blank UI. Localized strings are kept with the application, no network.
 export const ES = {
+  'HTTP/HLS providers':'Proveedores HTTP/HLS',
+  'Add authorized direct media providers here. Saved files play first, then HTTP/HLS, then torrents.':'Agrega aquí proveedores de contenido directo autorizado. Primero se reproducen los archivos guardados, después HTTP/HLS y finalmente torrents.',
+  'Provider configuration (JSON)':'Configuración de proveedores (JSON)',
+  'Load example':'Cargar ejemplo',
+  'No providers configured. Torrent playback remains available.':'No hay proveedores configurados. La reproducción por torrents sigue disponible.',
+  'HTTP providers saved.':'Se guardaron los proveedores HTTP.',
+  'Invalid HTTP provider configuration.':'Configuración de proveedores HTTP no válida.',
+
+  'Finding HTTP/HLS sources…':'Buscando fuentes HTTP/HLS…',
+  'Connecting to HTTP stream…':'Conectando a la fuente HTTP…',
+  'Searching HTTP and torrent sources…':'Buscando fuentes HTTP y torrents…',
+  'No HTTP or torrent sources found for this title.':'No se encontraron fuentes HTTP ni torrents para este título.',
+  'HTTP stream failed':'Falló la fuente HTTP',
+  'HTTP playback stalled':'Se detuvo la reproducción HTTP',
+  'Source details':'Detalles de la fuente',
+  'Downloads are not available for this HTTP source.':'Las descargas no están disponibles para esta fuente HTTP.',
+
   'Media storage audit':'Auditoría de archivos multimedia',
   'Read-only scan for missing indexed videos and potential duplicates; no files are deleted.':'Revisión de archivos indexados faltantes y posibles duplicados; no se elimina ningún archivo.',
   'Scanning…':'Analizando…', 'Scan storage':'Analizar almacenamiento', 'Files scanned':'Archivos analizados',

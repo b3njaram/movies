@@ -45,6 +45,7 @@ import {
 } from './tmdb.js';
 import { searchSources, lookupRef, bytesToSize, describeRelease } from './sources.js';
 import {pickPlayableFile} from './playback-selection.js';
+import {parseHttpTarget,createHttpDiscovery,createProviderSettings} from './http-sources.js';
 import { listAccounts, createAccount, updateAccount, adminSummary } from './admin.js';
 import { validatedFileRef, listSubtitleFiles, toVtt } from './subtitles.js';
 import { allowedByRating, maxAgeValue, cleanMarkers, safeContentKey, cleanDiscoverFilters } from './premium.js';
@@ -784,6 +785,23 @@ async function scanFollowedEpisodes(){
 // ---------------------------------------------------------------------------
 // Sources (Prowlarr)
 // ---------------------------------------------------------------------------
+
+const discoverHttpSources=createHttpDiscovery();
+const httpProviderSettings=createProviderSettings();
+app.get('/api/admin/http-providers',requireAdmin,wrap(async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  res.json(await httpProviderSettings.read());
+}));
+app.put('/api/admin/http-providers',requireAdmin,wrap(async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  res.json(await httpProviderSettings.save(req.body?.config,req.body?.version));
+}));
+app.get('/api/sources/http',withProfile,wrap(async(req,res)=>{
+  const target=parseHttpTarget(req.query);
+  await enforceTitleRating(req.profile,target.type,target.tmdbId);
+  res.set('Cache-Control','no-store');
+  res.json(await discoverHttpSources(target,req.profile.lang==='es'?'es':'en'));
+}));
 
 app.get('/api/sources', withProfile, wrap(async (req, res) => {
   const { type, title, year, q } = req.query;

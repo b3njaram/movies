@@ -1,6 +1,7 @@
 import { Localized } from './locale';
 import React, { useEffect, useState } from 'react';
 import { api, BASE } from './api';
+import {discoverHttp,isHttpSource,sourceQuery} from './http-playback';
 import { scanSource, serialSourceCheck, applyProbedLanguage } from './source-check';
 import { contentKeyOf } from './utils';
 import { useApp } from './context';
@@ -91,6 +92,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
     try { await onSave(source); }
     finally { setSaving(false); }
   };
+  const direct=isHttpSource(source);
   const safeAudio = SAFE_AUDIO.has(source.audio);
   const st = status && STATUS[status.status];
   return (
@@ -105,7 +107,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
           <LangChip lang={source.lang} langMatch={source.langMatch} langAssumed={source.langAssumed} />
           {source.langProbed && <span>{t('Audio track metadata')}</span>}
           <span>{source.size}</span>
-          <span className="text-emerald-400">▲ {source.seeders}</span>
+          {!direct && <span className="text-emerald-400">▲ {source.seeders}</span>}
           <span>{source.indexer}</span>
           {source.codec && <span>{source.codec}</span>}
           {source.source && <span>{source.source}</span>}
@@ -139,7 +141,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
         >
           <PlayIcon size={13} /> {t('Play')}
         </button>
-        {onPickFix && (
+        {!direct && onPickFix && (
           <button
             onClick={() => onPickFix(source)}
             title="Play with audio fix: keeps the picture as it is and converts the sound to AAC, for releases that play without sound"
@@ -148,7 +150,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
             <VolumeIcon size={14} /> {t('Audio fix')}
           </button>
         )}
-        {onDownload && (
+        {!direct && onDownload && (
           <button
             onClick={() => onDownload(source)}
             aria-label={`Download ${source.title}`}
@@ -158,7 +160,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
             <DownloadIcon size={16} />
           </button>
         )}
-        {onSave && (
+        {!direct && onSave && (
           <button
             type="button"
             disabled={saving}
@@ -179,7 +181,7 @@ export function SkippedNote({ skipped }) {
   if (!skipped?.length) return null;
   return (
     <p className="px-3 pb-2 pt-2 text-[11px] text-[#808080]">
-      {skipped.length} indexer{skipped.length > 1 ? 's' : ''} <Localized text={"did not answer in time ("} />{skipped.slice(0, 4).join(', ')}
+      {skipped.length} provider{skipped.length > 1 ? 's' : ''} <Localized text={"did not answer in time ("} />{skipped.slice(0, 4).join(', ')}
       {skipped.length > 4 ? '…' : ''}<Localized text={"), so this list may be incomplete."} /></p>
   );
 }
@@ -206,22 +208,24 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
       return undefined;
     }
     let alive = true;
-    setState({ loading: true, results: [], skipped: [], error: '' });
-    const params = new URLSearchParams();
-    params.set('type', spec.type);
-    params.set('title', spec.title);
-    if (spec.year) params.set('year', spec.year);
-    if (spec.tmdbId) params.set('tmdbId', spec.tmdbId);
-    if (spec.season != null) {
-      params.set('season', spec.season);
-      params.set('episode', spec.episode);
-    }
-    api(`/api/sources?${params}`)
-      .then((d) => alive && setState({ loading: false, results: d.results, skipped: d.skipped || [], error: '' }))
-      .catch((e) => alive && setState({ loading: false, results: [], skipped: [], error: e.message }));
-    return () => {
-      alive = false;
-    };
+    const controller=new AbortController();
+    setState({loading:true,results:[],skipped:[],error:''});
+    const params=sourceQuery(spec);
+    const tasks=[
+      discoverHttp(api,spec,controller.signal),
+      api(`/api/sources?${params}`,{signal:controller.signal})
+    ];
+    // Show direct results immediately even if a torrent indexer is still slow.
+    tasks[0].then(d=>{if(alive)setState(v=>({...v,results:d.results||[]}));}).catch(()=>{});
+    Promise.allSettled(tasks).then(([http,torrent])=>{
+      if(!alive)return;
+      const direct=http.status==='fulfilled'?http.value:{results:[],skipped:[]};
+      const peer=torrent.status==='fulfilled'?torrent.value:{results:[],skipped:[]};
+      const results=[...(direct.results||[]),...(peer.results||[])];
+      setState({loading:false,results,skipped:[...(direct.skipped||[]),...(peer.skipped||[])],
+        error:!results.length&&torrent.status==='rejected'?torrent.reason.message:''});
+    });
+    return ()=>{alive=false;controller.abort();};
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spec.type, spec.title, spec.year, spec.tmdbId, spec.season, spec.episode, lang, usable]);
 
@@ -267,12 +271,12 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
       {state.loading && (
         <div className="flex items-center gap-3 px-3 py-6 text-sm text-[#b3b3b3]">
           <span className="h-5 w-5 animate-spin rounded-full border-2 border-white/20 border-t-nf-red" />
-          {t('Searching your indexers…')}
+          {t('Searching HTTP and torrent sources…')}
         </div>
       )}
       {state.error && <p className="px-3 py-4 text-sm text-[#e87c03]">{t(state.error)}</p>}
       {!state.loading && !state.error && state.results.length === 0 && (
-        <p className="px-3 py-4 text-sm text-[#b3b3b3]">{t('No sources found for this title on your indexers.')}</p>
+        <p className="px-3 py-4 text-sm text-[#b3b3b3]">{t('No HTTP or torrent sources found for this title.')}</p>
       )}
       {!state.loading && state.results.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 text-xs text-white/60">

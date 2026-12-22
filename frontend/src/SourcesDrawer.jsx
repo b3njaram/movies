@@ -37,7 +37,7 @@ function AttemptRow({ a, index, onDownload, onDownloadCurrent }) {
           </p>
         </div>
       </div>
-      <button
+      {a.kind!=='http' && <button
         onClick={() => (playing ? onDownloadCurrent() : onDownload({ link: a.link, title: a.title }))}
         className={cx(
           'mt-2 flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-bold transition-colors',
@@ -45,7 +45,7 @@ function AttemptRow({ a, index, onDownload, onDownloadCurrent }) {
         )}
       >
         <DownloadIcon size={14} /> {t(playing ? 'Download this file' : 'Download')}
-      </button>
+      </button>}
     </div>
   );
 }
