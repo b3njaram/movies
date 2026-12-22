@@ -6,11 +6,12 @@ import https from 'node:https';
 import {resolve4} from 'node:dns';
 import {isIP} from 'node:net';
 import {createHash,randomUUID} from 'node:crypto';
-import {resolveWebProviders,validateWebProviders} from './web-providers.js';
+import {resolveWebProviders,validateWebProviders,playerPresets,needsImdb} from './web-providers.js';
 
-const LIMIT = 8, MAX_RESPONSE = 256 * 1024, DEADLINE = 3500;
+const LIMIT = 16, MAX_RESPONSE = 256 * 1024, DEADLINE = 3500;
 const namePattern = /^[a-zA-Z0-9_-]{1,64}$/;
 const hostPattern = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$/i;
+const presetIds=new Set(playerPresets().map(p=>p.id));
 const qualities = new Set(['2160p','1080p','720p','480p','SD','Auto']);
 const err = message => Object.assign(new Error(message), {status:400});
 const integer = (value,min,max) => {
@@ -85,7 +86,7 @@ function configProviders(config) {
   const providers=Array.isArray(config?.providers)?config.providers:[];
   const used=new Set();
   return providers.slice(0,LIMIT).flatMap(p=>{
-    if(!p||typeof p.id!=='string'||!namePattern.test(p.id||'')||used.has(p.id))return [];
+    if(!p||p.presetId!==undefined&&(!presetIds.has(p.presetId)||p.authorized!==true)||typeof p.id!=='string'||!namePattern.test(p.id||'')||used.has(p.id))return [];
     const mediaHosts=(Array.isArray(p.mediaHosts)?p.mediaHosts:[]).filter(h=>typeof h==='string'&&hostPattern.test(h)).map(h=>h.toLowerCase());
     if(!mediaHosts.length)return [];
     const endpoint=safeHttpsUrl(p.endpoint);
@@ -93,7 +94,7 @@ function configProviders(config) {
     const templates=Array.isArray(p.templates)?p.templates.slice(0,8):[];
     if(!endpoint&&!catalog&&!templates.length)return [];
     used.add(p.id);
-    return [{id:p.id,name:String(p.name||p.id).slice(0,60),mediaHosts,endpoint,catalog,templates}];
+    return [{id:p.id,name:String(p.name||p.id).slice(0,60),mediaHosts,endpoint,catalog,templates,presetId:p.presetId||null}];
   });
 }
 function normalize(provider,target,entries,lang) {
@@ -109,7 +110,7 @@ function normalize(provider,target,entries,lang) {
     const match=langs.some(l=>l.split('-')[0]===lang)?'preferred':langs.length?'other':'unknown';
     const id='http:'+createHash('sha256').update(JSON.stringify([provider.id,target.contentKey,item.id])).digest('hex').slice(0,32);
     seen.add(item.id);
-    return [{id,link:id,kind:'http',format:item.format,streamUrl:url.href,contentKey:target.contentKey,
+    return [{id,link:id,kind:'http',format:item.format,providerId:provider.id,presetId:provider.presetId,streamUrl:url.href,contentKey:target.contentKey,
       title:provider.name+' · '+String(item.label||item.id).slice(0,100),
       quality:qualities.has(item.quality)?item.quality:'Auto',
       lang:langs.map(l=>l.toUpperCase()).join('+')||'UNKNOWN',langs,
@@ -130,8 +131,8 @@ function templateEntries(provider,target,language){
     return [{...t,url}];
   });
 }
-export async function resolveHttpSources(config,target,lang='en',{request=requestProvider}={}) {
-  const providers=configProviders(config);
+export async function resolveHttpSources(config,target,lang='en',{request=requestProvider,adult=true}={}) {
+  const providers=configProviders(config).filter(p=>adult||!p.presetId);
   const jobs=providers.map(async provider=>{
     const local=normalize(provider,target,[...(Array.isArray(provider.catalog?.[target.contentKey])?provider.catalog[target.contentKey]:[]),...templateEntries(provider,target,lang)],lang);
     if(!provider.endpoint)return {results:local};
@@ -218,7 +219,7 @@ export function createProviderSettings(configPath=PROVIDER_CONFIG_PATH){
   return {read,save};
 }
 
-export function createHttpDiscovery({configPath=PROVIDER_CONFIG_PATH,request=requestProvider}={}) {
+export function createHttpDiscovery({configPath=PROVIDER_CONFIG_PATH,request=requestProvider,lookupImdb=async()=>null}={}) {
   // A bounded single-flight map prevents repeat lookups during fallback and
   // manual source picking. Short-lived URLs are deliberately not cached.
   const pending=new Map(),cooldowns=new Map();
@@ -249,8 +250,12 @@ export function createHttpDiscovery({configPath=PROVIDER_CONFIG_PATH,request=req
         if(e.code!=='ENOENT')console.warn('[HTTP sources] Invalid provider configuration.');
         return {results:[],skipped:[],configured:0,lang};
       }
-      const direct=await resolveHttpSources(config,target,lang,{request:boundedRequest});
-      return {...direct,results:[...direct.results,...resolveWebProviders(config,target,lang,adult)]};
+      const [direct,imdbId]=await Promise.all([
+        resolveHttpSources(config,target,lang,{request:boundedRequest,adult}),
+        needsImdb(config,target,adult)?Promise.resolve().then(()=>lookupImdb(target)).catch(()=>null):null
+      ]);
+      const web=resolveWebProviders(config,target,lang,adult,imdbId);
+      return {...direct,configured:direct.configured+(adult?(config.webProviders?.length||0):0),results:[...direct.results,...web]};
     })();
     pending.set(key,work);
     try{return await work;}finally{pending.delete(key);}

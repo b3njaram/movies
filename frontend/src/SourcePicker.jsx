@@ -112,7 +112,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
           <span>{source.indexer}</span>
           {source.codec && <span>{source.codec}</span>}
           {source.source && <span>{source.source}</span>}
-          {isWebSource(source)&&!source.autoEligible&&<span>{t('Manual only')}</span>}
+          {isWebSource(source)&&<span>{t(source.requiresGesture?'Automatic attempt · may need play':source.experimental?'Automatic attempt · experimental':source.autoEligible?'Automatic fallback':'Manual only')}</span>}
           {source.audio && (
             <span className={cx('font-bold', safeAudio ? 'text-emerald-400' : 'text-amber-400')} title={safeAudio ? 'Plays everywhere' : 'This audio format is silent in many browsers'}>
               {source.audio}

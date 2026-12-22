@@ -1,6 +1,6 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {useLocale} from './locale';
-import {decodeWebMessage,resumeMessage,webUrl} from './web-playback';
+import {decodeWebMessage,resumeMessage,webUrl,externalStartupMs} from './web-playback';
 
 // The embedded provider retains its own UI and media stack. StreamHub
 // observes only its documented, source-validated postMessage events.
@@ -37,15 +37,17 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
       if(state.closed)return;
       const decoded=decodeWebMessage(e,frame.current?.contentWindow,source,spec);
       if(!decoded)return;
-      const {event,time,duration}=decoded;
+      const {event,time,duration,unverifiedTitle=false}=decoded;
+      if(event==='ready'){if(source.protocol==='devideosrc')postResume();return;}
       if(event==='error'){stop('External player reported a playback failure.');return;}
       if(event==='ended'){
-        if(state.started&&state.duration>0){state.closed=true;callbacks.current.onFinished(state.duration);}
+        if(state.started&&state.duration>0&&!unverifiedTitle){state.closed=true;callbacks.current.onFinished(state.duration);}
+        else if(state.started&&unverifiedTitle){state.closed=true;setMessage('Playback ended in the external player.');}
         return;
       }
       if(duration)state.duration=duration;
       if(state.resuming){
-        if(source.protocol==='vidlove'&&!state.resumeSent){postResume();return;}
+        if(['vidlove','vidfast','devideosrc'].includes(source.protocol)&&!state.resumeSent){postResume();return;}
         if(time<resumeAt-3)return; // do not overwrite saved progress before the provider seeks
         state.resuming=false;
         state.lastPosition=time;
@@ -63,14 +65,14 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
         state.lastPosition=time;
       }
       if(state.started&&state.duration>0&&Number.isFinite(time)){
-        callbacks.current.onProgress(time,state.duration,state.paused);
+        callbacks.current.onProgress(time,state.duration,state.paused,!unverifiedTitle);
       }
     };
     const timer=setInterval(()=>{
-      if(state.closed||state.paused)return;
+      if(state.closed||(state.started&&state.paused))return;
       if(document.hidden){state.lastAdvance=Date.now();return;}
       const elapsed=Date.now()-state.lastAdvance;
-      if(automatic&&elapsed>(state.started?22000:24000))stop('External player did not advance. Trying another source.');
+      if(automatic&&elapsed>(state.started?22000:externalStartupMs(source)))stop('External player did not advance. Trying another source.');
       else if(!automatic&&!state.started&&elapsed>24000)setMessage('Playback has not been verified. Use the player controls or switch sources.');
     },1000);
     window.addEventListener('message',receive);
@@ -92,7 +94,7 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
         onLoad={()=>tracker.current?.onLoad?.()}/>}
     </div>
     <p className="px-3 py-1 text-center text-xs text-white/60" role="status">
-      {t(message||(!started?(automatic?'Waiting for confirmed playback…':'Use the provider’s own controls; playback and resume may not be verified.'):'External playback is controlled by the provider.'))}
+      {t(message||(!started?(automatic?(source.requiresGesture?'Press play if the provider requires it. StreamHub will switch if playback does not start.':'Waiting for confirmed playback…'):'Use the provider’s own controls; playback and resume may not be verified.'):'External playback is controlled by the provider.'))}
     </p>
   </div>;
 }

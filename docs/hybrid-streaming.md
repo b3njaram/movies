@@ -3,8 +3,8 @@
 StreamHub's normal playback order is now:
 
 1. Explicit local media or an exact completed server download.
-2. Direct HTTPS MP4/WebM or HLS video from configured providers, up to three failed direct sources per viewing.
-3. Opt-in browser web players with documented playback events, at most two attempts.
+2. Direct HTTPS MP4/WebM or HLS video from configured providers, up to ten failed direct sources per viewing.
+3. Opt-in browser web players with documented playback events, up to six eligible attempts.
 4. The last-used torrent and then ranked Prowlarr/TorrServer candidates.
 5. Existing FFmpeg repair/conversion when torrent or saved media requires it.
 
@@ -68,7 +68,7 @@ The example domains below are placeholders, not active services.
 }
 ```
 
-Configure only hosts you trust. A provider can have an endpoint, static exact content-key catalog, URL templates, or a combination. Up to eight providers run in parallel. Template placeholders are `{tmdbId}`, `{season}`, `{episode}`, and `{language}`; TV patterns must include all three title coordinates. No direct user-entered URLs are fetched by the server.
+Configure only hosts you trust. A provider can have an endpoint, static exact content-key catalog, URL templates, or a combination. Up to sixteen providers run in parallel. Template placeholders are `{tmdbId}`, `{season}`, `{episode}`, and `{language}`; TV patterns must include all three title coordinates. No direct user-entered URLs are fetched by the server.
 
 ### Provider API contract
 
@@ -110,15 +110,20 @@ The administrator may also select a web-player preset in **Admin → HTTP/HLS pr
 
 | Provider | Adapter | Playback behavior |
 | --- | --- | --- |
-| VidRift | Documented progress, resume and failure events | Automatic candidate |
-| Vidlove | Documented playback and seek events | Automatic candidate |
-| VidSrc | Documented player events; user initiation may be required | Manual selection |
-| VidFast | Documented browser embed | Manual selection |
-| VidNest | Documented browser embed and start position | Manual selection |
-| DeVideoSrc | Documented IMDb embed | Manual selection; supply an `imdb` map from title key to exact IMDb ID |
-| Aether, Frembed, KinoHub, HiAnime | No verified compatible browser-player contract | Not enabled or implemented |
+| VidRift | Progress, resume and failure events | Automatic candidate |
+| Vidlove | Playback and seek events | Automatic candidate |
+| VidSrc | Playback events; official embed requires a play click | Automatic attempt; may need viewer gesture |
+| VidFast | Browser embed, historical event contract | Experimental automatic attempt |
+| VidNest | Documented player events; demo rejects sandbox | Experimental automatic attempt; falls back if blocked |
+| DeVideoSrc | Documented player commands and events | Experimental automatic attempt; automatic TMDB→IMDb lookup |
+| Aether, Frembed, KinoHub, HiAnime | No verified browser playback contract | Authorized direct-media adapter required |
 
-A web player keeps its own video controls, subtitles, language/quality selection and delivery. StreamHub only tracks supported events originating from the expected iframe, origin and exact title. Iframe load is not evidence that video plays. Automatic candidates must show advancing playback; failures and stalls fall back without using the provider as a media proxy. A manual player can always be abandoned with **Use torrent instead**. Resume is best-effort, and features requiring the native media element (local save, download, conversion, watch parties, remote controls, etc.) are not available inside the embedded player. The provider receives the viewer's browser/IP information and the requested title. Popups, top-level navigation and access to StreamHub's origin are blocked by the iframe sandbox. Providers may block embedding, change domains/contracts or require a user gesture; the shipped tests validate the integration against mocked provider events, not availability of third-party media. Never disable the isolation to make an external player work.
+All ten names are selectable in the **Automatic direct-media adapters** section. Enter an authorized HTTPS endpoint implementing the provider API contract above, with its explicit media host allowlist and permission confirmation. This is automatic per title, not an upstream site scraper. The configuration uses a regular `providers` entry with `presetId` (one of the ten preset identifiers) and `authorized: true`. Each is available to adult profiles only. The provider's endpoint must return authorized media for the exact requested title or a miss; StreamHub does not invent or install endpoints. You can also configure exact catalogs or direct templates in JSON. A preset name alone does not make an upstream service available.
+
+Automatic attempts use a startup budget of 75 seconds before selecting the next external source, with shorter per-source timeouts and faster exit on explicit failures. Highly ranked, verified native streams come first, and discovery tries one source per provider before additional variants. A working source resets the startup budget; deliberate pauses do not trigger fallback. Downloaded and saved sources retain precedence.
+
+
+A web player keeps its own video controls, subtitles, language/quality selection and delivery. StreamHub checks the exact iframe and origin. When a provider omits title identity, its valid playback events can confirm liveness but cannot overwrite watch history or mark an episode complete. Explicit wrong-title events are rejected. Iframe load is not evidence that video plays. Automatic candidates must show advancing playback; failures and stalls fall back without using the provider as a media proxy. Any web player can always be abandoned with **Use torrent instead**. Resume is best-effort, and features requiring the native media element (local save, download, conversion, watch parties, remote controls, etc.) are not available inside the embedded player. The provider receives the viewer's browser/IP information and the requested title. Popups, top-level navigation and access to StreamHub's origin are blocked by the iframe sandbox. Providers may block embedding, change domains/contracts or require a user gesture; the shipped tests validate the integration against mocked provider events, not availability of third-party media. Never disable the isolation to make an external player work.
 
 ## Tests
 

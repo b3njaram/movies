@@ -10,8 +10,8 @@ test('HTTP sources are ranked before torrents and excluded after a bounded numbe
   const sources=[{link:'torrent',score:999999},direct(1),direct(2),direct(3),direct(4),{...direct(9),contentKey:'movie:99'}];
   assert.equal(rankSourcesForDevice(sources).at(-1).link,'torrent');
   const failed=new Set(['http:4']);
-  assert.deepEqual(httpCandidates(sources,failed,rankSourcesForDevice,key).map(s=>s.link),['http:3','http:2']);
-  assert.deepEqual(httpCandidates(sources,new Set(['http:4','http:3','http:2']),rankSourcesForDevice,key),[]);
+  assert.deepEqual(httpCandidates(sources,failed,rankSourcesForDevice,key).map(s=>s.link),['http:3','http:2','http:1']);
+  assert.deepEqual(httpCandidates(sources,new Set(Array.from({length:10},(_,i)=>'http:'+i)),rankSourcesForDevice,key),[]);
 });
 test('HTTP discovery only for complete catalog coordinates',async()=>{
   let calls=0;
@@ -62,4 +62,10 @@ test('HTTP startup failures skip reconnect; mid-stream freezes retry once, and p
   assert.equal(decideStall({...base,paused:true}),'none');
   assert.equal(decideStall({...base,started:true,now:16000}),'retry');
   assert.equal(decideStall({...base,started:true,now:26000,softAt:16000}),'switch');
+});
+
+test('HTTP candidate order explores different providers before their extra variants',()=>{
+  const rows=[{...direct(4),providerId:'a'},{...direct(3),providerId:'a'},{...direct(2),providerId:'b'}];
+  assert.deepEqual(httpCandidates(rows,new Set(),rankSourcesForDevice,key).map(x=>x.link),['http:4','http:2','http:3']);
+  assert.equal(httpCandidates(rows,new Set(['http:4']),rankSourcesForDevice,key)[0].link,'http:2');
 });

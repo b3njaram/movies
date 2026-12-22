@@ -42,6 +42,7 @@ import {
   getEpisodeName,
   searchTitles,
   getLocalizedTitle, getDiscover, getRecommendations, getTvAirStatus,
+  lookupProviderImdb,
 } from './tmdb.js';
 import { searchSources, lookupRef, bytesToSize, describeRelease } from './sources.js';
 import {pickPlayableFile} from './playback-selection.js';
@@ -787,7 +788,7 @@ async function scanFollowedEpisodes(){
 // Sources (Prowlarr)
 // ---------------------------------------------------------------------------
 
-const discoverHttpSources=createHttpDiscovery();
+const discoverHttpSources=createHttpDiscovery({lookupImdb:lookupProviderImdb});
 const httpProviderSettings=createProviderSettings();
 app.get('/api/admin/http-providers',requireAdmin,wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');

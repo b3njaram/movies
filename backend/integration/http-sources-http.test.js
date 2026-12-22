@@ -44,10 +44,16 @@ test('HTTP sources enforce authentication, profile and age limits; admin-only co
   const getSettings=await owner.raw(settingsPath);assert.equal(getSettings.status,200);
   const initial=await getSettings.json();
   assert.equal(initial.presets.length,10);
-  assert.ok(initial.presets.some(p=>p.id==='vidrift'&&p.mode==='automatic'));
+  assert.equal(initial.presets.filter(p=>p.mode==='automatic').length,6);
+  assert.ok(initial.presets.every(p=>p.directAdapter));
   assert.equal((await viewer.raw(settingsPath)).status,403);
   assert.equal((await viewer.raw(settingsPath,'PUT',{config:{providers:[]},version:initial.version})).status,403);
   const config={providers:[{id:'test',mediaHosts:['media.example.com'],catalog:{'tv:10:s1e2':[{id:'a',format:'mp4',url:'https://media.example.com/episode.mp4'}]}}],webProviders:[{id:'vidrift',authorized:true,titles:['tv:10:s1e2']}]};
+  for(const preset of initial.presets){
+    config.providers.push({id:'preset-'+preset.id,presetId:preset.id,authorized:true,mediaHosts:['media.example.com'],
+      catalog:{'tv:10:s1e2':[{id:'a',format:'mp4',url:'https://media.example.com/'+preset.id+'.mp4'}]}});
+    if(preset.mode==='automatic'&&preset.id!=='vidrift')config.webProviders.push({id:preset.id,authorized:true,titles:['tv:10:s1e2'],...(preset.requiresImdb?{imdb:{'tv:10:s1e2':'tt1234567'}}:{})});
+  }
   const save=await owner.raw(settingsPath,'PUT',{config,version:initial.version});
   assert.equal(save.status,200,await save.clone().text());
   assert.equal((await owner.raw(settingsPath,'PUT',{config,version:initial.version})).status,409);
@@ -57,9 +63,10 @@ test('HTTP sources enforce authentication, profile and age limits; admin-only co
   assert.equal(answer.headers.get('cache-control'),'no-store');
   const results=(await answer.json()).results;
   assert.equal(results[0].streamUrl,'https://media.example.com/episode.mp4');
-  assert.equal(results.length,2);
-  assert.equal(results[1].kind,'web');
-  assert.equal(results[1].contentKey,'tv:10:s1e2');
+  assert.equal(results.length,17);
+  assert.equal(results.filter(r=>r.kind==='web'&&r.autoEligible).length,6);
+  assert.equal(results.filter(r=>r.kind==='http'&&r.presetId).length,10);
+  assert.ok(results.every(r=>r.contentKey==='tv:10:s1e2'));
   const wrong=await viewer.raw(query.replace('episode=2','episode=3'),'GET',null,viewer.p);
   assert.equal((await wrong.json()).results.length,0);
   const bad=await viewer.raw('/api/sources/http?type=tv&tmdbId=10&season=1','GET',null,viewer.p);

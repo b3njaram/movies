@@ -2,10 +2,13 @@
 // per-viewer browser process. Native HLS is preferred; hls.js is lazy-loaded
 // only for browsers using Media Source Extensions.
 export const isHttpSource = source => source?.kind === 'http';
-export const HTTP_ATTEMPTS = 3;
+export const HTTP_ATTEMPTS = 10;
 export function httpCandidates(sources, failed, ranked, key) {
-  return ranked((sources||[]).filter(s=>isHttpSource(s)&&s.contentKey===key&&!failed.has(s.link)))
-    .slice(0, Math.max(0,HTTP_ATTEMPTS-[...failed].filter(s=>String(s).startsWith('http:')).length));
+  const sorted=ranked((sources||[]).filter(s=>isHttpSource(s)&&s.contentKey===key&&!failed.has(s.link)));
+  const used=new Set((sources||[]).filter(s=>failed.has(s.link)&&s.providerId).map(s=>s.providerId)),first=[],rest=[];
+  for(const s of sorted){const id=s.providerId||s.link; (used.has(id)?rest:first).push(s);used.add(id);}
+  // One candidate per provider first, rather than exhausting the same host.
+  return [...first,...rest].slice(0, Math.max(0,HTTP_ATTEMPTS-[...failed].filter(s=>String(s).startsWith('http:')).length));
 }
 export function sourceQuery(spec) {
   const params = new URLSearchParams({type:spec.type,title:spec.title||''});

@@ -47,7 +47,7 @@ def run():
             executable=os.environ.get("CHROMIUM_EXECUTABLE")
             if executable:kwargs["executable_path"]=executable
             browser=p.chromium.launch(**kwargs)
-            def scenario(name,sources,saved=False,interrupt=False,web=False):
+            def scenario(name,sources,saved=False,interrupt=False,web=False,chain=False):
                 page=browser.new_page()
                 calls=[];errors=[]
                 page.on("pageerror",lambda e:errors.append(str(e)))
@@ -67,27 +67,57 @@ def run():
                     else:send({})
                 page.route("**/api/**",mock)
                 page.route("**/missing.m3u8",lambda route:route.fulfill(status=404,body="missing"))
+                web_origin=None
                 if web:
-                    page.route("https://embed.vidrift.net/**",lambda route:route.fulfill(
-                        content_type="text/html",body="""<!DOCTYPE html><p>Mock authorized web player</p>
-                        <script>
-                        let pos=0, active=true;
-                        window.addEventListener('message', e=>{
-                          if(e.data.type==='vidrift:resume')pos=e.data.currentTime;
-                        });
-                        setInterval(()=>{if(active)parent.postMessage({
-                          type:'vidrift:progress',tmdbId:12,mediaType:'movie',currentTime:++pos,duration:30
-                        },'*')},450);
-                        </script>"""))
+                    provider=sources[-1 if chain else 0]["providerId"]
+                    parsed=urlparse(sources[-1 if chain else 0]["streamUrl"])
+                    web_origin=f"{parsed.scheme}://{parsed.netloc}"
+                    body="""<!DOCTYPE html><p>Mock authorized web player</p>
+                    <script>
+                    const protocol=PROTOCOL;
+                    let pos=Number(new URL(location.href).searchParams.get('startAt'))||0, active=true;
+                    window.addEventListener('message', e=>{
+                      const m=e.data;
+                      if(m.type==='vidrift:resume')pos=m.currentTime;
+                      if(m.type==='SET_TIME'||m.command==='seek'&&m.time!==undefined)pos=m.time;
+                      if(m.type==='meinecloud:command'&&m.command==='seek')pos=m.args[0];
+                    });
+                    function send(){
+                      const time=++pos, d={tmdbId:12,mediaType:'movie',currentTime:time,duration:30};
+                      let msg;
+                      if(protocol==='vidrift')msg={type:'vidrift:progress',...d};
+                      else if(protocol==='vidsrc')msg={type:'PLAYER_EVENT',data:{player_info:{tmdb:12,mediaType:'movie'},player_status:'playing',player_progress:time,player_duration:30}};
+                      else if(protocol==='devideosrc')msg={type:'meinecloud:timeupdate',data:{currentTime:time,duration:30}};
+                      else if(protocol==='vidnest')msg={type:'PLAYER_EVENT',data:{event:'timeupdate',currentTime:time,duration:30}};
+                      else msg={type:'PLAYER_EVENT',data:{event:'timeupdate',...d}};
+                      parent.postMessage(msg,'*');
+                    }
+                    setInterval(()=>{if(active)send()},450);
+                    </script>""".replace("PROTOCOL",repr(provider))
+                    page.route(web_origin+"/**",lambda route:route.fulfill(content_type="text/html",body=body))
+                    failed_web=[]
+                    if chain:
+                        for item in sources[:-1]:
+                            u=urlparse(item["streamUrl"])
+                            o=f"{u.scheme}://{u.netloc}"
+                            pid=item["providerId"]
+                            error_message={"type":"vidrift:wont-play","tmdbId":12,"mediaType":"movie"} if pid=="vidrift" else {"type":"PLAYER_EVENT","data":{"event":"error","tmdbId":12,"mediaType":"movie"}}
+                            import json
+                            html="<script>setTimeout(()=>parent.postMessage("+json.dumps(error_message)+",'*'),400)</script>"
+                            def fail(route,origin=o,markup=html):
+                                failed_web.append(origin)
+                                route.fulfill(content_type="text/html",body=markup)
+                            page.route(o+"/**",fail)
                 page.goto(base+"/test/hybrid-player.html")
                 web_position=None
                 if web:
-                    iframe=page.locator("iframe[title='Mock web video player']")
+                    iframe=page.locator(f"iframe[title='Mock web video player'][src^='{web_origin}']")
                     iframe.wait_for(timeout=10000)
                     assert iframe.get_attribute("sandbox")=="allow-scripts allow-same-origin"
                     page.get_by_text("External playback is controlled by the provider.",exact=True).wait_for(timeout=15000)
                     assert "/api/stream" not in calls,calls
-                    frame=next(f for f in page.frames if f.url.startswith("https://embed.vidrift.net/"))
+                    if chain:assert len(failed_web)==len(sources)-1,failed_web
+                    frame=next(f for f in page.frames if f.url.startswith(web_origin+"/"))
                     web_position=frame.evaluate("pos")
                     assert web_position>=4,web_position
                     if name=="web-error-fallback":
@@ -106,7 +136,11 @@ def run():
                     assert "/api/sources/http" in calls and "/api/stream" not in calls,calls
                 if web:
                     after=page.locator("video").evaluate("(v)=>v.currentTime")
-                    assert after>=web_position-1.5,(web_position,after)
+                    if provider in ("devideosrc","vidnest"):
+                        # Identity-free events must not overwrite saved resume.
+                        assert 5<after<web_position+4,(web_position,after)
+                    else:
+                        assert after>=web_position-1.5,(web_position,after)
                 if interrupt:
                     before=page.locator("video").evaluate("(v)=>v.currentTime")
                     page.locator("video").evaluate("(v)=>v.dispatchEvent(new Event('error'))")
@@ -127,6 +161,18 @@ def run():
                      "contentKey":"movie:12","title":"Mock web","indexer":"Mock web","score":100}
             scenario("web-error-fallback",[mockweb],web=True)
             scenario("web-manual-fallback",[mockweb],web=True)
+            for provider,origin in [
+                ("vidlove","https://player.vidlove.cc"),("vidsrc","https://vidsrc.sh"),
+                ("vidfast","https://player.vidfast.vc"),("vidnest","https://vidnest.fun"),
+                ("devideosrc","https://devideosrc.co")]:
+                row={**mockweb,"providerId":provider,"protocol":provider,"id":"web:"+provider+":movie:12",
+                     "link":"web:"+provider+":movie:12","streamUrl":origin+"/movie/12"}
+                scenario("automatic-"+provider,[row],web=True)
+            chain=[mockweb]
+            for provider,origin in [("vidlove","https://player.vidlove.cc"),("vidfast","https://player.vidfast.vc"),("vidsrc","https://vidsrc.sh")]:
+                chain.append({**mockweb,"providerId":provider,"protocol":provider,"id":"web:"+provider+":movie:12",
+                     "link":"web:"+provider+":movie:12","streamUrl":origin+"/movie/12","score":100-len(chain)})
+            scenario("automatic-chain-fourth-provider",chain,web=True,chain=True)
             browser.close()
     finally:
         if server:server.terminate();server.wait(timeout=10)

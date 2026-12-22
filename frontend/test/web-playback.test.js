@@ -35,7 +35,7 @@ test('web candidates only use automatic adapters after native HTTP and before to
   const http={kind:'http',score:-100};
   assert.deepEqual(rankSourcesForDevice([peer,source,http]).map(x=>x.kind),['http','web','torrent']);
   assert.deepEqual(webCandidates([source,manual],new Set(),rankSourcesForDevice,source.contentKey).map(x=>x.link),[source.link]);
-  assert.equal(webCandidates([source],new Set([source.link,'web:previous']),rankSourcesForDevice,source.contentKey).length,0);
+  assert.equal(webCandidates([source],new Set([source.link,...Array.from({length:5},(_,i)=>'web:previous'+i)]),rankSourcesForDevice,source.contentKey).length,0);
 });
 test('external URL is origin-pinned; resume sends only documented commands',()=>{
   assert.equal(webUrl({...source,streamUrl:'https://evil.example.com/a'}),null);
@@ -47,4 +47,18 @@ test('external URL is origin-pinned; resume sends only documented commands',()=>
 test('source checker never fetches hidden external player or invokes TorrServer',async()=>{
   const result=await scanSource(source,spec,{api:()=>{throw Error('unexpected API call');},signal:new AbortController().signal,testSample:()=>{throw Error('unexpected probe');}});
   assert.equal(result.state,'uncertain');
+});
+
+test('experimental protocols distinguish title-verified and identity-free events',()=>{
+  const standard={type:'PLAYER_EVENT',data:{event:'timeupdate',mediaType:'tv',tmdbId:42,season:1,episode:2,currentTime:20,duration:100}};
+  const vf={...source,providerId:'vidfast',protocol:'vidfast'};
+  assert.equal(decodeWebMessage({source:frame,origin:'https://player.vidfast.vc',data:standard},frame,vf,spec).time,20);
+  const vn={...source,providerId:'vidnest',protocol:'vidnest'};
+  const nest={type:'PLAYER_EVENT',data:{event:'timeupdate',currentTime:20,duration:100}};
+  assert.deepEqual(decodeWebMessage({source:frame,origin:'https://vidnest.fun',data:nest},frame,vn,spec),{event:'progress',time:20,duration:100,unverifiedTitle:true});
+  assert.equal(decodeWebMessage({source:frame,origin:'https://vidnest.fun',data:{...standard,data:{...standard.data,episode:99}}},frame,vn,spec),null);
+  const de={...source,providerId:'devideosrc',protocol:'devideosrc'};
+  assert.equal(decodeWebMessage({source:frame,origin:'https://devideosrc.co',data:{type:'meinecloud:timeupdate',data:{currentTime:20,duration:100}}},frame,de,spec).unverifiedTitle,true);
+  assert.deepEqual(resumeMessage(de,20),{type:'meinecloud:command',command:'seek',args:[20]});
+  assert.equal(decodeWebMessage({source:frame,origin:'https://devideosrc.co',data:{type:'meinecloud:timeupdate',data:{currentTime:200,duration:100}}},frame,de,spec),null);
 });

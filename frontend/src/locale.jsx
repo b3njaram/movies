@@ -3,6 +3,21 @@ import React, { createContext, useContext, useEffect, useMemo, useState } from '
 // Literal English messages are the keys. Missing keys display English rather
 // than blank UI. Localized strings are kept with the application, no network.
 export const ES = {
+  'Direct API required':'Requiere API directa',
+  'Automatic attempt · may need play':'Intento automático · puede requerir pulsar reproducir',
+  'Automatic attempt · experimental':'Intento automático · experimental',
+  'Select all browser adapters':'Seleccionar todos los adaptadores web',
+  'Automatic direct-media adapters':'Adaptadores automáticos de medios directos',
+  'All ten providers can use an authorized native media API. Once configured, StreamHub queries it automatically for every eligible title; no per-title entry is required. Providers without a verified browser interface require this endpoint.':'Los diez proveedores pueden usar una API de medios directa autorizada. Una vez configurada, StreamHub la consulta automáticamente para cada título elegible, sin registro por título. Los proveedores sin interfaz web verificada requieren esta URL.',
+  'Select provider':'Seleccionar proveedor',
+  'Authorized JSON API endpoint':'URL de API JSON autorizada',
+  'Allowed media hostnames':'Dominios de medios permitidos',
+  'I am authorized to play media returned by this API.':'Tengo autorización para reproducir los contenidos de esta API.',
+  'Add automatic direct adapter':'Agregar adaptador directo automático',
+  'Enter an authorized HTTPS adapter endpoint and media hostnames.':'Introduce una URL HTTPS autorizada y los dominios de medios.',
+  'Press play if the provider requires it. StreamHub will switch if playback does not start.':'Pulsa reproducir si el proveedor lo requiere. StreamHub cambiará de fuente si no inicia la reproducción.',
+  'Playback ended in the external player.':'Terminó la reproducción en el reproductor externo.',
+
   'External web player presets':'Preajustes de reproductores web externos',
   'Only enable titles you are authorized to embed. External players have their own controls, ads and availability; they are not native HTTP/HLS sources.':'Activa únicamente los títulos que tienes autorización para insertar. Los reproductores externos tienen sus propios controles, anuncios y disponibilidad; no son fuentes HTTP/HLS nativas.',
   'Not supported':'No compatible',

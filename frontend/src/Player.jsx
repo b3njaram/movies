@@ -25,8 +25,8 @@ import SourcesDrawer from './SourcesDrawer';
 import { LangChip } from './SourcePicker';
 import { contentKeyOf, cx, fmtSpeed, fmtTime } from './utils';
 import { getRankedSources, rememberSuccessfulSource, getQualityPref } from './compat';
-import {attachHls,discoverHttp,httpCandidates,isHttpSource} from './http-playback';
-import {isExternalSource,isWebSource,webCandidates,webUrl} from './web-playback';
+import {attachHls,discoverHttp,httpCandidates,isHttpSource,HTTP_ATTEMPTS} from './http-playback';
+import {isExternalSource,isWebSource,webCandidates,webUrl,WEB_ATTEMPTS} from './web-playback';
 import EmbeddedWebPlayer from './EmbeddedWebPlayer';
 import { useLocale } from './locale';
 import { nearestInDirection } from './tv-spatial';
@@ -38,7 +38,10 @@ const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // Automatic source fallback: how many candidates one search pass will try to connect to, how many
 // sources may fail in total before giving up, and how long a connected source may stay silent.
 const MAX_AUTO_SOURCES = 6;
-const MAX_FALLBACKS = 8;
+const TORRENT_FALLBACKS=8;
+const MAX_FALLBACKS = TORRENT_FALLBACKS+HTTP_ATTEMPTS+WEB_ATTEMPTS;
+const torrentFailures=failed=>[...failed].filter(link=>!String(link).startsWith('http:')&&!String(link).startsWith('web:')).length;
+const EXTERNAL_START_BUDGET_MS=75000;
 const STARTUP_TIMEOUT_MS = Number(import.meta.env.VITE_STARTUP_TIMEOUT_MS) || 45000;
 
 function loadVolume() {
@@ -108,6 +111,7 @@ export default function Player({ spec, onClose, onNext }) {
   const baseRef = useRef(0);
   const durRef = useRef(0);
   const skipExternalRef=useRef(false);
+  const externalWindowRef=useRef(null);
   const httpSearchRef=useRef(null); // one discovery per viewing, not per torrent retry
   const failedRef = useRef(new Set()); // source links that connected but would not play
   const currentLinkRef = useRef(null); // the source currently being played
@@ -582,7 +586,9 @@ export default function Player({ spec, onClose, onNext }) {
       // automatic order; otherwise try HTTP/HLS BEFORE even the previous torrent.
       let result=null;
       if(forced)result=await connect([{link:forced.link,src:forced}]);
-      if(!forced && !skipExternalRef.current && spec.type!=='raw' && contentKey){
+      if(!forced && !skipExternalRef.current && spec.type!=='raw' && contentKey&&
+        (externalWindowRef.current===null||Date.now()-externalWindowRef.current<EXTERNAL_START_BUDGET_MS)){
+        if(externalWindowRef.current===null)externalWindowRef.current=Date.now();
         if(!httpSearchRef.current){
           setMessage('Finding HTTP/HLS sources…');
           try {
@@ -602,7 +608,7 @@ export default function Player({ spec, onClose, onNext }) {
         }
         // Embedded web players with documented progress APIs are the next
         // external tier. Never autoplay an opaque or user-click-only embed.
-        if(!result&&!partyCode){
+        if(!result&&!partyCode&&Date.now()-externalWindowRef.current<EXTERNAL_START_BUDGET_MS){
           const embeds=webCandidates(httpSearchRef.current.results,failedRef.current,
             rows=>getRankedSources(rows,contentKey),contentKey);
           if(embeds.length){
@@ -788,11 +794,11 @@ export default function Player({ spec, onClose, onNext }) {
       const direct=isExternalSource(streamRef.current);
       if (!link || (!direct&&(playedRef.current || forcedRef.current || fixOnRef.current))) return false;
       if (failedRef.current.has(link))return true; // HLS fatal and native error can arrive together
-      if (failedRef.current.size >= MAX_FALLBACKS) return false;
+      if(direct?failedRef.current.size>=MAX_FALLBACKS:torrentFailures(failedRef.current)>=TORRENT_FALLBACKS)return false;
       if(direct){
         const v=videoRef.current;
         const at=isWebSource(streamRef.current)
-          ?(playedRef.current?lastPos.current.t:resumeAtRef.current)
+          ?(canReport.current?lastPos.current.t:resumeAtRef.current)
           :(!resumedRef.current||seekingRef.current)?resumeAtRef.current:
             Number.isFinite(v?.currentTime)?v.currentTime:lastPos.current.t;
         recoveryPositionRef.current=at;
@@ -841,9 +847,9 @@ export default function Player({ spec, onClose, onNext }) {
       const outcome = decideStall({
         now,lastProgress:lastAdvanceRef.current,softAt:softRetryRef.current,
         paused:!playIntentRef.current,ended:v.ended,seeking:v.seeking||seekingRef.current,
-        started:playedRef.current,startupMs:STARTUP_TIMEOUT_MS,
+        started:playedRef.current,startupMs:isHttpSource(streamRef.current)?15000:STARTUP_TIMEOUT_MS,
         direct,forced:!!forcedRef.current&&!direct,local:!currentLinkRef.current||(!direct&&!streamRef.current?.hash),
-        failures:failedRef.current.size,maxFailures:MAX_FALLBACKS,
+        failures:isHttpSource(streamRef.current)?failedRef.current.size:torrentFailures(failedRef.current),maxFailures:isHttpSource(streamRef.current)?MAX_FALLBACKS:TORRENT_FALLBACKS,
       });
       if (outcome === 'none') return;
       // Preserve the pending resume target if metadata or the initial seek never completed.
@@ -1301,7 +1307,7 @@ export default function Player({ spec, onClose, onNext }) {
       lastAbsRef.current = abs;
       if(isHttpSource(streamRef.current)&&!playedRef.current&&currentLinkRef.current){
         const link=currentLinkRef.current;
-        playedRef.current=true;
+        playedRef.current=true;externalWindowRef.current=null;
         markAttempt(link,{status:'playing',reason:''});
         setNowPlaying(link);
         rememberSuccessfulSource(contentKey,attemptsRef.current.find(a=>a.link===link)?.title);
@@ -1449,7 +1455,7 @@ export default function Player({ spec, onClose, onNext }) {
   const topBtn = 'flex items-center gap-2 rounded px-3 py-2 text-sm text-white/90 transition-colors hover:bg-white/15';
 
   if(phase==='ready'&&isWebSource(stream)){
-    const currentWebPosition=()=>playedRef.current?lastPos.current.t:resumeAtRef.current;
+    const currentWebPosition=()=>canReport.current?lastPos.current.t:resumeAtRef.current;
     const selectExternalSource=(source,withFix=false)=>{
       recoveryPositionRef.current=currentWebPosition();reportNow();
       failedRef.current.delete(source.link);
@@ -1470,14 +1476,16 @@ export default function Player({ spec, onClose, onNext }) {
         onBack={finish} onSources={()=>setPickerOpen(v=>!v)}
         onTorrent={()=>switchExternal('Switched to torrent playback.',true)}
         onFail={reason=>switchExternal(reason)}
-        onProgress={(pos,d,paused)=>{
+        onProgress={(pos,d,paused,verified)=>{
           const link=currentLinkRef.current;
           if(!playedRef.current&&link){
-            playedRef.current=true;markAttempt(link,{status:'playing',reason:''});
+            playedRef.current=true;externalWindowRef.current=null;markAttempt(link,{status:'playing',reason:''});
+            setNowPlaying(link);rememberSuccessfulSource(contentKey,stream.title);
           }
-          resumedRef.current=true;canReport.current=true;
-          lastPos.current={t:pos,d};setDuration(d);setTime(pos);setPlaying(!paused);
-          if(paused)reportNow();
+          resumedRef.current=true;setPlaying(!paused);
+          // Identity-free provider events can establish liveness, but cannot
+          // overwrite watch history or episode completion.
+          if(verified){canReport.current=true;lastPos.current={t:pos,d};setDuration(d);setTime(pos);if(paused)reportNow();}
         }}
         onFinished={d=>{lastPos.current={t:d,d};reportNow();if(nextEp)onNext(nextEp);else onClose();}}/>
       {pickerOpen&&<SourcesDrawer spec={spec} attempts={attempts} preloaded={searched}
@@ -1644,7 +1652,7 @@ export default function Player({ spec, onClose, onNext }) {
                 >
                   <VolumeIcon size={18} /> <Localized text={"Try audio fix"} /></button>
               )}
-              <button onClick={() => {failedRef.current.clear();skipExternalRef.current=false;httpSearchRef.current=null;setAttempt((n) => n + 1);}} className="btn-gray">
+              <button onClick={() => {failedRef.current.clear();skipExternalRef.current=false;externalWindowRef.current=null;httpSearchRef.current=null;setAttempt((n) => n + 1);}} className="btn-gray">
                 <Localized text={"Try again"} /></button>
               <button onClick={finish} className="btn-gray">
                 <Localized text={"Go back"} /></button>

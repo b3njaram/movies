@@ -13,7 +13,7 @@ export function httpError(status, message, code) {
   return err;
 }
 
-async function tmdbFetch(pathname, params = {}) {
+async function tmdbFetch(pathname, params = {}, timeout=12000) {
   const url = new URL(`https://api.themoviedb.org/3${pathname}`);
   const headers = { accept: 'application/json' };
   // Both key styles work: the short "API Key (v3)" or the long "Read Access Token (v4)".
@@ -26,7 +26,7 @@ async function tmdbFetch(pathname, params = {}) {
 
   let res;
   try {
-    res = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(timeout) });
   } catch (e) {
     throw httpError(502, `Could not reach TMDB (${e.message})`);
   }
@@ -426,4 +426,14 @@ export async function getRecommendations(seeds) {
   const candidates=await getDiscover({type:favoredType,genre:String(genre),sort:'popularity.desc',minRating:0,year:null});
   const watched=new Set(seeds.map(i=>`${i.type}:${i.id}`));
   return {items:candidates.filter(i=>!watched.has(`${i.type}:${i.id}`)),genre};
+}
+
+// Show-level IMDb ID for an exact episode route. No provider lookup is made
+// if TMDB is absent; failure degrades to the remaining candidates.
+export async function lookupProviderImdb({type,tmdbId}) {
+  if(!tmdbEnabled()||!['movie','tv'].includes(type)||!Number.isSafeInteger(tmdbId)||tmdbId<1)return null;
+  return cached(`external-ids:${type}:${tmdbId}`,7*86400,async()=>{
+    const data=await tmdbFetch(`/${type}/${tmdbId}/external_ids`,{},3000);
+    return /^tt\d{5,12}$/.test(data.imdb_id||'')?data.imdb_id:null;
+  });
 }
