@@ -4,18 +4,19 @@ StreamHub's normal playback order is now:
 
 1. Explicit local media or an exact completed server download.
 2. Direct HTTPS MP4/WebM or HLS video from configured providers, up to three failed direct sources per viewing.
-3. The last-used torrent and then ranked Prowlarr/TorrServer candidates.
-4. Existing FFmpeg repair/conversion when torrent or saved media requires it.
+3. Opt-in browser web players with documented playback events, at most two attempts.
+4. The last-used torrent and then ranked Prowlarr/TorrServer candidates.
+5. Existing FFmpeg repair/conversion when torrent or saved media requires it.
 
 A manually selected source overrides discovery. Direct failures (including a first frame without playhead advancement) move to another candidate; direct streams that freeze after starting get a bounded reconnect before fallback. The same title/episode key and pending playhead position are retained. Autoplay-policy errors and deliberate pauses are not source failures.
 
-There is no Electron, iframe player, scraper or new Docker service. HLS uses native playback on compatible browsers (including Safari) and lazy-loaded hls.js with MSE on other supported browsers. The browser receives media directly from the provider rather than fetching large files through the Mac mini. This requires public HTTPS media accessible by the viewer. MSE HLS requires CORS support for the manifest, segments and keys. The provider must grant access and distribution rights. The browser can see the returned media URLs; do not place account/API credentials in them or use services with incompatible authentication. Remote media is not governed by the server's Nginx torrent bandwidth cap.
+There is no Electron, scraper or new Docker service. Optional third-party web players are isolated in sandboxed cross-origin iframes; they are never treated as direct HLS sources. HLS uses native playback on compatible browsers (including Safari) and lazy-loaded hls.js with MSE on other supported browsers. The browser receives media directly from the provider rather than fetching large files through the Mac mini. This requires public HTTPS media accessible by the viewer. MSE HLS requires CORS support for the manifest, segments and keys. The provider must grant access and distribution rights. The browser can see the returned media URLs; do not place account/API credentials in them or use services with incompatible authentication. Remote media is not governed by the server's Nginx torrent bandwidth cap.
 
 ## Configure providers
 
 In StreamHub, open **Admin → HTTP/HLS providers**. Paste valid provider JSON and save. No real `.env` or Docker changes are required. Configuration is stored in `data/app/http-providers.json` next to the database, with administrative access and atomic writes. It can also be installed there by the appliance administrator, and should be included in appliance configuration backups. Do not commit production URLs or secrets.
 
-No third-party catalog or site is silently enabled by default. With no providers configured, torrent playback remains unchanged. Streambert-style cross-origin embed pages are **not** direct streams; they cannot reliably report playback position or failure from an ordinary browser, and are not supported by this implementation. A provider must expose an authorized direct media URL, a stable direct URL pattern, or an API that returns the following JSON.
+No third-party catalog or site is silently enabled by default. With no providers configured, torrent playback remains unchanged. Streambert-style cross-origin embed pages are **not** direct streams. For native playback, a provider must expose an authorized direct media URL, a stable direct URL pattern, or an API that returns the following JSON.
 
 ### Example provider configuration
 
@@ -93,6 +94,32 @@ Each source must have a stable unique ID within its provider and title, an HTTPS
 
 The lookup is authenticated, respects the active profile and parental controls, does not follow redirects, pins DNS to public IPv4 addresses, caps responses and terminates after 3.5 seconds. One unavailable provider does not remove the others. Failed API connections have a 20-second cooldown; an ordinary title miss does not trigger this cooldown. No media proxy is exposed. External sources are playback-only for now: torrent/local download, conversion, cast, preview and saved-media features remain unchanged; the UI hides unsupported direct-download/FFmpeg controls.
 
+## Optional web-player presets
+
+The administrator may also select a web-player preset in **Admin → HTTP/HLS providers**. Enable only titles for which the provider has authorized playback. Enter exact title keys (one per line); wildcards are not accepted. Presets are adult-profile only and are not enabled by default. The configuration can include both `providers` and `webProviders`:
+
+```json
+{
+  "providers": [],
+  "webProviders": [
+    { "id": "vidrift", "authorized": true, "titles": ["movie:123", "tv:456:s1e2"] },
+    { "id": "vidlove", "authorized": true, "titles": ["movie:123", "tv:456:s1e2"] }
+  ]
+}
+```
+
+| Provider | Adapter | Playback behavior |
+| --- | --- | --- |
+| VidRift | Documented progress, resume and failure events | Automatic candidate |
+| Vidlove | Documented playback and seek events | Automatic candidate |
+| VidSrc | Documented player events; user initiation may be required | Manual selection |
+| VidFast | Documented browser embed | Manual selection |
+| VidNest | Documented browser embed and start position | Manual selection |
+| DeVideoSrc | Documented IMDb embed | Manual selection; supply an `imdb` map from title key to exact IMDb ID |
+| Aether, Frembed, KinoHub, HiAnime | No verified compatible browser-player contract | Not enabled or implemented |
+
+A web player keeps its own video controls, subtitles, language/quality selection and delivery. StreamHub only tracks supported events originating from the expected iframe, origin and exact title. Iframe load is not evidence that video plays. Automatic candidates must show advancing playback; failures and stalls fall back without using the provider as a media proxy. A manual player can always be abandoned with **Use torrent instead**. Resume is best-effort, and features requiring the native media element (local save, download, conversion, watch parties, remote controls, etc.) are not available inside the embedded player. The provider receives the viewer's browser/IP information and the requested title. Popups, top-level navigation and access to StreamHub's origin are blocked by the iframe sandbox. Providers may block embedding, change domains/contracts or require a user gesture; the shipped tests validate the integration against mocked provider events, not availability of third-party media. Never disable the isolation to make an external player work.
+
 ## Tests
 
 ```sh
@@ -103,4 +130,4 @@ node --test backend/integration/*.test.js
 python tests/test_hybrid_browser.py
 ```
 
-The browser test uses an FFmpeg-generated local video and HLS playlist. It checks saved-media priority, working HLS before torrents, HTTP failure to torrent fallback, and resume position after source interruption. It requires Playwright Chromium and ffmpeg, not an external service. Set `CHROMIUM_EXECUTABLE` if using an existing Chromium binary.
+The browser test uses an FFmpeg-generated local video and HLS playlist. It checks saved-media priority, working HLS before torrents, HTTP failure to torrent fallback, resume position after source interruption, and web-player event validation and fallback using an isolated mock iframe. It requires Playwright Chromium and ffmpeg, not an external service. Set `CHROMIUM_EXECUTABLE` if using an existing Chromium binary.

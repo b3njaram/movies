@@ -1,4 +1,5 @@
 import {attachHls,isHttpSource} from './http-playback.js';
+import {isWebSource} from './web-playback.js';
 // Keep background media checks sequential across all source pickers in this tab.
 let tail = Promise.resolve();
 export function serialSourceCheck(signal, run) {
@@ -90,6 +91,7 @@ export function applyProbedLanguage(source, check, preference){
   return {...source,lang:label,langs,langMatch:match,langAssumed:match==='unknown',langProbed:true,score:(source.score||0)-scoreFor(source.langMatch)+scoreFor(match)};
 }
 export async function scanSource(source,spec,{api,base='',signal,testSample=testVideoSample,createVideo=()=>document.createElement('video')}){
+  if(isWebSource(source))return {state:'uncertain',reason:'External playback can only be verified in the visible player.'};
   if(isHttpSource(source)){
     const result=await testSample(source.streamUrl,signal,{format:source.format,timeout:12000});
     return result==='played'?{state:'direct',reason:'Video played; audio not verified'}:

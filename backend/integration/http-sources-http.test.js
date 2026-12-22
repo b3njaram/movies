@@ -43,9 +43,11 @@ test('HTTP sources enforce authentication, profile and age limits; admin-only co
   const settingsPath='/api/admin/http-providers';
   const getSettings=await owner.raw(settingsPath);assert.equal(getSettings.status,200);
   const initial=await getSettings.json();
+  assert.equal(initial.presets.length,10);
+  assert.ok(initial.presets.some(p=>p.id==='vidrift'&&p.mode==='automatic'));
   assert.equal((await viewer.raw(settingsPath)).status,403);
   assert.equal((await viewer.raw(settingsPath,'PUT',{config:{providers:[]},version:initial.version})).status,403);
-  const config={providers:[{id:'test',mediaHosts:['media.example.com'],catalog:{'tv:10:s1e2':[{id:'a',format:'mp4',url:'https://media.example.com/episode.mp4'}]}}]};
+  const config={providers:[{id:'test',mediaHosts:['media.example.com'],catalog:{'tv:10:s1e2':[{id:'a',format:'mp4',url:'https://media.example.com/episode.mp4'}]}}],webProviders:[{id:'vidrift',authorized:true,titles:['tv:10:s1e2']}]};
   const save=await owner.raw(settingsPath,'PUT',{config,version:initial.version});
   assert.equal(save.status,200,await save.clone().text());
   assert.equal((await owner.raw(settingsPath,'PUT',{config,version:initial.version})).status,409);
@@ -53,7 +55,11 @@ test('HTTP sources enforce authentication, profile and age limits; admin-only co
   const answer=await viewer.raw(query,'GET',null,viewer.p);
   assert.equal(answer.status,200);
   assert.equal(answer.headers.get('cache-control'),'no-store');
-  assert.equal((await answer.json()).results[0].streamUrl,'https://media.example.com/episode.mp4');
+  const results=(await answer.json()).results;
+  assert.equal(results[0].streamUrl,'https://media.example.com/episode.mp4');
+  assert.equal(results.length,2);
+  assert.equal(results[1].kind,'web');
+  assert.equal(results[1].contentKey,'tv:10:s1e2');
   const wrong=await viewer.raw(query.replace('episode=2','episode=3'),'GET',null,viewer.p);
   assert.equal((await wrong.json()).results.length,0);
   const bad=await viewer.raw('/api/sources/http?type=tv&tmdbId=10&season=1','GET',null,viewer.p);

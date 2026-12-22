@@ -26,6 +26,8 @@ import { LangChip } from './SourcePicker';
 import { contentKeyOf, cx, fmtSpeed, fmtTime } from './utils';
 import { getRankedSources, rememberSuccessfulSource, getQualityPref } from './compat';
 import {attachHls,discoverHttp,httpCandidates,isHttpSource} from './http-playback';
+import {isExternalSource,isWebSource,webCandidates,webUrl} from './web-playback';
+import EmbeddedWebPlayer from './EmbeddedWebPlayer';
 import { useLocale } from './locale';
 import { nearestInDirection } from './tv-spatial';
 import {localDeviceId,localDeviceName} from './device';
@@ -105,6 +107,7 @@ export default function Player({ spec, onClose, onNext }) {
   const convertRef = useRef(false);
   const baseRef = useRef(0);
   const durRef = useRef(0);
+  const skipExternalRef=useRef(false);
   const httpSearchRef=useRef(null); // one discovery per viewing, not per torrent retry
   const failedRef = useRef(new Set()); // source links that connected but would not play
   const currentLinkRef = useRef(null); // the source currently being played
@@ -225,7 +228,7 @@ export default function Player({ spec, onClose, onNext }) {
   baseRef.current = fixOn ? fixOffset : convertOn ? convertOffset : 0;
   durRef.current = Number.isFinite(duration) && duration > 0 ? duration : 0;
 
-  const videoSrc = stream
+  const videoSrc = stream && !isWebSource(stream)
     ? convertOn
       ? `${BASE}/api/video/convert?${stream.localId ? `libraryId=${stream.localId}` : `hash=${stream.hash}&index=${stream.fileIndex}`}&t=${Math.floor(convertOffset)}&height=${convertHeight}`
     : fixOn
@@ -441,7 +444,7 @@ export default function Player({ spec, onClose, onNext }) {
         failures
           ? `That source would not play \u2014 trying another (${failures + 1})\u2026`
           : forced
-            ? isHttpSource(forced)?'Connecting to HTTP stream…':'Connecting to peers…'
+            ? isExternalSource(forced)?'Connecting to HTTP stream…':'Connecting to peers…'
             : spec.magnet
               ? 'Resuming…'
               : 'Finding the best source…'
@@ -541,6 +544,11 @@ export default function Player({ spec, onClose, onNext }) {
             kind: c.kind,
           });
           try {
+            if(isWebSource(c)){
+              if(partyCode)throw new Error('External web players do not support watch parties.');
+              if(c.contentKey!==contentKey||!webUrl(c))throw new Error('Invalid web player for this title.');
+              return {data:{...c,fileName:c.title,hash:null,fileIndex:null,magnet:null},src:c,link:cand.link};
+            }
             if(isHttpSource(c)){
               if(c.contentKey!==contentKey||!c.streamUrl||!['hls','mp4','webm'].includes(c.format))
                 throw new Error('Invalid HTTP stream for this title.');
@@ -574,7 +582,7 @@ export default function Player({ spec, onClose, onNext }) {
       // automatic order; otherwise try HTTP/HLS BEFORE even the previous torrent.
       let result=null;
       if(forced)result=await connect([{link:forced.link,src:forced}]);
-      if(!forced && spec.type!=='raw' && contentKey){
+      if(!forced && !skipExternalRef.current && spec.type!=='raw' && contentKey){
         if(!httpSearchRef.current){
           setMessage('Finding HTTP/HLS sources…');
           try {
@@ -591,6 +599,16 @@ export default function Player({ spec, onClose, onNext }) {
         if(candidates.length){
           setMessage('Connecting to HTTP stream…');
           result=await connect(candidates.map(src=>({link:src.link,src})));
+        }
+        // Embedded web players with documented progress APIs are the next
+        // external tier. Never autoplay an opaque or user-click-only embed.
+        if(!result&&!partyCode){
+          const embeds=webCandidates(httpSearchRef.current.results,failedRef.current,
+            rows=>getRankedSources(rows,contentKey),contentKey);
+          if(embeds.length){
+            setMessage('Connecting to external web player…');
+            result=await connect(embeds.map(src=>({link:src.link,src})));
+          }
         }
       }
       if(!result&&!forced&&!cancelled&&spec.magnet&&!failedRef.current.has(spec.magnet)){
@@ -659,7 +677,7 @@ export default function Player({ spec, onClose, onNext }) {
       const advertisedAudio = src?.audio || data.release?.audio;
       const safeAdvertisedAudio = ['AAC', 'Opus', 'MP3'].includes(advertisedAudio);
       const needsContainerRepair = /\.mkv$/i.test(data.fileName || '');
-      if (!isHttpSource(data) && (explicit || needsContainerRepair || (autoFixPref() && !safeAdvertisedAudio) || data.release?.audioRisk || src?.audioRisk)) {
+      if (!isExternalSource(data) && (explicit || needsContainerRepair || (autoFixPref() && !safeAdvertisedAudio) || data.release?.audioRisk || src?.audioRisk)) {
         try {
           setMessage('Preparing audio fix…');
           info = await api(`/api/audiofix/probe?hash=${data.hash}&index=${data.fileIndex}`);
@@ -767,14 +785,16 @@ export default function Player({ spec, onClose, onNext }) {
   const failCurrent = useCallback(
     (reason) => {
       const link = currentLinkRef.current;
-      const direct=isHttpSource(streamRef.current);
+      const direct=isExternalSource(streamRef.current);
       if (!link || (!direct&&(playedRef.current || forcedRef.current || fixOnRef.current))) return false;
       if (failedRef.current.has(link))return true; // HLS fatal and native error can arrive together
       if (failedRef.current.size >= MAX_FALLBACKS) return false;
       if(direct){
         const v=videoRef.current;
-        const at=(!resumedRef.current||seekingRef.current)?resumeAtRef.current:
-          Number.isFinite(v?.currentTime)?v.currentTime:lastPos.current.t;
+        const at=isWebSource(streamRef.current)
+          ?(playedRef.current?lastPos.current.t:resumeAtRef.current)
+          :(!resumedRef.current||seekingRef.current)?resumeAtRef.current:
+            Number.isFinite(v?.currentTime)?v.currentTime:lastPos.current.t;
         recoveryPositionRef.current=at;
         lastPos.current={t:at,d:durRef.current};
         reportNow();
@@ -1133,7 +1153,7 @@ export default function Player({ spec, onClose, onNext }) {
 
   const toggleConvert=useCallback(()=>{
     const s=streamRef.current;
-    if(!s||isHttpSource(s))return;
+    if(!s||isExternalSource(s))return;
     const at=currentAbs();
     if(convertRef.current){
       resumeAtRef.current=at;resumedRef.current=false;
@@ -1159,7 +1179,7 @@ export default function Player({ spec, onClose, onNext }) {
 
   // Best-effort "this file has no playable sound" detection (Firefox / Chromium expose it).
   useEffect(() => {
-    if (fixOn || isHttpSource(streamRef.current) || !playing || noAudioHint || hintDismissedRef.current) return undefined;
+    if (fixOn || isExternalSource(streamRef.current) || !playing || noAudioHint || hintDismissedRef.current) return undefined;
     let n = 0;
     const t = setInterval(() => {
       const v = videoRef.current;
@@ -1428,6 +1448,46 @@ export default function Player({ spec, onClose, onNext }) {
   const iconBtn = 'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white transition-transform duration-150 hover:scale-110 sm:h-11 sm:w-11 [&>svg]:max-h-7 [&>svg]:max-w-7';
   const topBtn = 'flex items-center gap-2 rounded px-3 py-2 text-sm text-white/90 transition-colors hover:bg-white/15';
 
+  if(phase==='ready'&&isWebSource(stream)){
+    const currentWebPosition=()=>playedRef.current?lastPos.current.t:resumeAtRef.current;
+    const selectExternalSource=(source,withFix=false)=>{
+      recoveryPositionRef.current=currentWebPosition();reportNow();
+      failedRef.current.delete(source.link);
+      fixExplicitRef.current=withFix;setForced(source);setAttempt(n=>n+1);
+    };
+    const switchExternal=(reason,skipAll=false)=>{
+      if(skipAll)skipExternalRef.current=true;
+      if(!failCurrent(reason)){
+        // The manual torrent button remains usable even when the previous
+        // automatic attempt budget has already been exhausted.
+        if(skipAll){recoveryPositionRef.current=currentWebPosition();reportNow();failedRef.current.clear();setForced(null);setAttempt(n=>n+1);}
+        else{setErrorText(reason);setPhase('error');}
+      }
+    };
+    return <div ref={wrapRef} className="sh-player fixed inset-0 z-[200] bg-black text-white">
+      <EmbeddedWebPlayer key={stream.link} source={stream} spec={spec}
+        resumeAt={resumeAtRef.current} automatic={Boolean(stream.autoEligible&&!forced)}
+        onBack={finish} onSources={()=>setPickerOpen(v=>!v)}
+        onTorrent={()=>switchExternal('Switched to torrent playback.',true)}
+        onFail={reason=>switchExternal(reason)}
+        onProgress={(pos,d,paused)=>{
+          const link=currentLinkRef.current;
+          if(!playedRef.current&&link){
+            playedRef.current=true;markAttempt(link,{status:'playing',reason:''});
+          }
+          resumedRef.current=true;canReport.current=true;
+          lastPos.current={t:pos,d};setDuration(d);setTime(pos);setPlaying(!paused);
+          if(paused)reportNow();
+        }}
+        onFinished={d=>{lastPos.current={t:d,d};reportNow();if(nextEp)onNext(nextEp);else onClose();}}/>
+      {pickerOpen&&<SourcesDrawer spec={spec} attempts={attempts} preloaded={searched}
+        suspended statusOf={statusOf} onClose={()=>setPickerOpen(false)}
+        onPick={source=>selectExternalSource(source)}
+        onPickFix={source=>selectExternalSource(source,true)}
+        onDownload={source=>download(source,spec)} onDownloadCurrent={downloadCurrent}/>}
+    </div>;
+  }
+
   return (
     <div
       ref={wrapRef}
@@ -1574,7 +1634,7 @@ export default function Player({ spec, onClose, onNext }) {
                 <button onClick={() => setPickerOpen(true)} className="btn-white">
                   <Localized text={"Choose another source"} /></button>
               )}
-              {!fixOn && streamRef.current && !isHttpSource(streamRef.current) && (
+              {!fixOn && streamRef.current && !isExternalSource(streamRef.current) && (
                 <button
                   onClick={() => {
                     fixExplicitRef.current = true;
@@ -1584,7 +1644,7 @@ export default function Player({ spec, onClose, onNext }) {
                 >
                   <VolumeIcon size={18} /> <Localized text={"Try audio fix"} /></button>
               )}
-              <button onClick={() => {failedRef.current.clear();httpSearchRef.current=null;setAttempt((n) => n + 1);}} className="btn-gray">
+              <button onClick={() => {failedRef.current.clear();skipExternalRef.current=false;httpSearchRef.current=null;setAttempt((n) => n + 1);}} className="btn-gray">
                 <Localized text={"Try again"} /></button>
               <button onClick={finish} className="btn-gray">
                 <Localized text={"Go back"} /></button>
@@ -1642,12 +1702,12 @@ export default function Player({ spec, onClose, onNext }) {
             {t(fixBusy ? 'Preparing…' : fixOn ? 'Audio fix: On' : 'Audio fix')}
           </button>
         )}
-        {(phase==='ready' || phase==='error') && streamRef.current && !isHttpSource(streamRef.current) && <button onClick={toggleConvert}
+        {(phase==='ready' || phase==='error') && streamRef.current && !isExternalSource(streamRef.current) && <button onClick={toggleConvert}
           aria-pressed={convertOn} title={t('Compatibility mode: convert video to H.264 and audio to AAC. Only one stream can convert at a time.')}
           className={cx(topBtn,convertOn && '!bg-white !text-black')}>
           {t(convertOn?'Video conversion: On':'Convert video')} ({convertHeight}p)
         </button>}
-        {phase==='ready' && streamRef.current && !isHttpSource(streamRef.current) && <label className="flex items-center gap-1 text-xs text-white/70">
+        {phase==='ready' && streamRef.current && !isExternalSource(streamRef.current) && <label className="flex items-center gap-1 text-xs text-white/70">
           <span className="hidden sm:inline">{t('Conversion quality')}</span>
           <select aria-label={t('Conversion quality')} className="rounded bg-black/80 p-2" value={convertHeight}
             onChange={e=>{setConvertHeight(Number(e.target.value));if(convertRef.current)setConvertOffset(Math.floor(currentAbs()));}}>
@@ -1691,7 +1751,7 @@ export default function Player({ spec, onClose, onNext }) {
       )}
 
       {/* "no sound?" hint */}
-      {phase==='error' && streamRef.current && !isHttpSource(streamRef.current) && <button onClick={toggleConvert}
+      {phase==='error' && streamRef.current && !isExternalSource(streamRef.current) && <button onClick={toggleConvert}
         className="absolute bottom-28 left-1/2 z-30 -translate-x-1/2 rounded bg-white px-4 py-3 font-bold text-black">{t('Try compatible video (480/720p)')}</button>}
 
       {noAudioHint && !fixOn && phase === 'ready' && !pickerOpen && (
@@ -1867,7 +1927,7 @@ export default function Player({ spec, onClose, onNext }) {
                 <button className="mt-2 block w-full rounded px-2 py-2 text-left text-red-200 hover:bg-white/15" onClick={()=>{writeMarkers({introStart:null,introEnd:null,creditsStart:null});setSkipMenu(false);}}>{t('Clear skip markers')}</button>
               </div>}
             </div>}
-            {phase==='ready' && !isHttpSource(stream) && <button onClick={saveToPhone} disabled={savingOffline} aria-label="Save offline" title="Save offline to this device" className={`${iconBtn} text-xs disabled:opacity-40`}>↓ <span className="hidden lg:inline">Offline</span></button>}
+            {phase==='ready' && !isExternalSource(stream) && <button onClick={saveToPhone} disabled={savingOffline} aria-label="Save offline" title="Save offline to this device" className={`${iconBtn} text-xs disabled:opacity-40`}>↓ <span className="hidden lg:inline">Offline</span></button>}
             {(stream?.localId||stream?.localMediaId) && <button onClick={castSavedToChromecast} title="Cast saved MP4/WebM to Chromecast" aria-label="Chromecast" className={`${iconBtn} text-xs`}>Cast</button>}
             {canCast && <button onClick={castToDevice} aria-label={t('Cast / AirPlay')} title={t('Cast / AirPlay')} className={iconBtn}>▣</button>}
             <button onClick={toggleFs} aria-label={t(isFs ? 'Exit full screen' : 'Full screen')} className={iconBtn}>

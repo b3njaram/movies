@@ -47,7 +47,7 @@ def run():
             executable=os.environ.get("CHROMIUM_EXECUTABLE")
             if executable:kwargs["executable_path"]=executable
             browser=p.chromium.launch(**kwargs)
-            def scenario(name,sources,saved=False,interrupt=False):
+            def scenario(name,sources,saved=False,interrupt=False,web=False):
                 page=browser.new_page()
                 calls=[];errors=[]
                 page.on("pageerror",lambda e:errors.append(str(e)))
@@ -67,16 +67,46 @@ def run():
                     else:send({})
                 page.route("**/api/**",mock)
                 page.route("**/missing.m3u8",lambda route:route.fulfill(status=404,body="missing"))
+                if web:
+                    page.route("https://embed.vidrift.net/**",lambda route:route.fulfill(
+                        content_type="text/html",body="""<!DOCTYPE html><p>Mock authorized web player</p>
+                        <script>
+                        let pos=0, active=true;
+                        window.addEventListener('message', e=>{
+                          if(e.data.type==='vidrift:resume')pos=e.data.currentTime;
+                        });
+                        setInterval(()=>{if(active)parent.postMessage({
+                          type:'vidrift:progress',tmdbId:12,mediaType:'movie',currentTime:++pos,duration:30
+                        },'*')},450);
+                        </script>"""))
                 page.goto(base+"/test/hybrid-player.html")
+                web_position=None
+                if web:
+                    iframe=page.locator("iframe[title='Mock web video player']")
+                    iframe.wait_for(timeout=10000)
+                    assert iframe.get_attribute("sandbox")=="allow-scripts allow-same-origin"
+                    page.get_by_text("External playback is controlled by the provider.",exact=True).wait_for(timeout=15000)
+                    assert "/api/stream" not in calls,calls
+                    frame=next(f for f in page.frames if f.url.startswith("https://embed.vidrift.net/"))
+                    web_position=frame.evaluate("pos")
+                    assert web_position>=4,web_position
+                    if name=="web-error-fallback":
+                        frame.evaluate("active=false;parent.postMessage({type:'vidrift:wont-play',tmdbId:12,mediaType:'movie'},'*')")
+                    else:
+                        page.get_by_role("button",name="Use torrent instead").click()
+
                 page.wait_for_function("() => {const v=document.querySelector('video');return v&&v.currentTime>5&&v.videoWidth>0&&!v.paused}",timeout=30000)
                 assert not errors, errors
                 if saved:
                     assert "/api/sources/http" not in calls and "/api/stream" not in calls,calls
-                elif name=="fallback":
+                elif name=="fallback" or web:
                     assert calls.index("/api/sources/http")<calls.index("/api/stream"),calls
                     assert page.locator("video").evaluate("(v)=>v.currentSrc.endsWith('movie.mp4')")
                 else:
                     assert "/api/sources/http" in calls and "/api/stream" not in calls,calls
+                if web:
+                    after=page.locator("video").evaluate("(v)=>v.currentTime")
+                    assert after>=web_position-1.5,(web_position,after)
                 if interrupt:
                     before=page.locator("video").evaluate("(v)=>v.currentTime")
                     page.locator("video").evaluate("(v)=>v.dispatchEvent(new Event('error'))")
@@ -92,6 +122,11 @@ def run():
             scenario("HLS-first",[source("HLS",media+"/movie.m3u8")])
             scenario("fallback",[source("bad",media+"/missing.m3u8")])
             scenario("resume-on-switch",[source("HLS",media+"/movie.m3u8")],interrupt=True)
+            mockweb={"kind":"web","format":"embed","providerId":"vidrift","protocol":"vidrift","autoEligible":True,
+                     "id":"web:vidrift:movie:12","link":"web:vidrift:movie:12","streamUrl":"https://embed.vidrift.net/embed/movie/12",
+                     "contentKey":"movie:12","title":"Mock web","indexer":"Mock web","score":100}
+            scenario("web-error-fallback",[mockweb],web=True)
+            scenario("web-manual-fallback",[mockweb],web=True)
             browser.close()
     finally:
         if server:server.terminate();server.wait(timeout=10)

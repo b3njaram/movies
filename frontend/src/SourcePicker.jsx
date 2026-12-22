@@ -1,7 +1,8 @@
 import { Localized } from './locale';
 import React, { useEffect, useState } from 'react';
 import { api, BASE } from './api';
-import {discoverHttp,isHttpSource,sourceQuery} from './http-playback';
+import {discoverHttp,sourceQuery} from './http-playback';
+import {isExternalSource,isWebSource} from './web-playback';
 import { scanSource, serialSourceCheck, applyProbedLanguage } from './source-check';
 import { contentKeyOf } from './utils';
 import { useApp } from './context';
@@ -92,7 +93,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
     try { await onSave(source); }
     finally { setSaving(false); }
   };
-  const direct=isHttpSource(source);
+  const direct=isExternalSource(source);
   const safeAudio = SAFE_AUDIO.has(source.audio);
   const st = status && STATUS[status.status];
   return (
@@ -111,6 +112,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
           <span>{source.indexer}</span>
           {source.codec && <span>{source.codec}</span>}
           {source.source && <span>{source.source}</span>}
+          {isWebSource(source)&&!source.autoEligible&&<span>{t('Manual only')}</span>}
           {source.audio && (
             <span className={cx('font-bold', safeAudio ? 'text-emerald-400' : 'text-amber-400')} title={safeAudio ? 'Plays everywhere' : 'This audio format is silent in many browsers'}>
               {source.audio}

@@ -6,6 +6,7 @@ import https from 'node:https';
 import {resolve4} from 'node:dns';
 import {isIP} from 'node:net';
 import {createHash,randomUUID} from 'node:crypto';
+import {resolveWebProviders,validateWebProviders} from './web-providers.js';
 
 const LIMIT = 8, MAX_RESPONSE = 256 * 1024, DEADLINE = 3500;
 const namePattern = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -153,6 +154,7 @@ export async function resolveHttpSources(config,target,lang='en',{request=reques
 
 export const PROVIDER_CONFIG_PATH=path.join(path.dirname(process.env.DB_PATH||'/app/data/streamhub.db'),'http-providers.json');
 export function validateProviderConfig(config) {
+  validateWebProviders(config?.webProviders);
   if(!config||!Array.isArray(config.providers)||config.providers.length>LIMIT||
     configProviders(config).length!==config.providers.length)throw err('Invalid HTTP provider configuration.');
   for(const p of config.providers){
@@ -233,8 +235,8 @@ export function createHttpDiscovery({configPath=PROVIDER_CONFIG_PATH,request=req
       throw e;
     }
   };
-  return async (target,lang)=>{
-    const key=target.contentKey+':'+lang;
+  return async (target,lang,{adult=false}={})=>{
+    const key=target.contentKey+':'+lang+':'+adult;
     if(pending.has(key))return pending.get(key);
     if(pending.size>=12)return {results:[],skipped:['HTTP providers busy'],configured:0,lang};
     const work=(async()=>{
@@ -247,7 +249,8 @@ export function createHttpDiscovery({configPath=PROVIDER_CONFIG_PATH,request=req
         if(e.code!=='ENOENT')console.warn('[HTTP sources] Invalid provider configuration.');
         return {results:[],skipped:[],configured:0,lang};
       }
-      return resolveHttpSources(config,target,lang,{request:boundedRequest});
+      const direct=await resolveHttpSources(config,target,lang,{request:boundedRequest});
+      return {...direct,results:[...direct.results,...resolveWebProviders(config,target,lang,adult)]};
     })();
     pending.set(key,work);
     try{return await work;}finally{pending.delete(key);}

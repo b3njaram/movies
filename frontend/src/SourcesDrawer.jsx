@@ -37,7 +37,7 @@ function AttemptRow({ a, index, onDownload, onDownloadCurrent }) {
           </p>
         </div>
       </div>
-      {a.kind!=='http' && <button
+      {a.kind!=='http' && a.kind!=='web' && <button
         onClick={() => (playing ? onDownloadCurrent() : onDownload({ link: a.link, title: a.title }))}
         className={cx(
           'mt-2 flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-bold transition-colors',

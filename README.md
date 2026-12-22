@@ -260,4 +260,4 @@ Features: persistent server download queue and profile-owned local library; opt-
 
 ## Hybrid HTTP/HLS playback
 
-See [HTTP/HLS-first playback](docs/hybrid-streaming.md) for automatic direct-source priority, provider configuration, fallback and limitations. No external HTTP provider is enabled until configured by an administrator.
+See [HTTP/HLS-first playback](docs/hybrid-streaming.md) for automatic direct-source priority, provider configuration, optional web-player presets, fallback and limitations. No external provider is enabled until configured by an administrator.

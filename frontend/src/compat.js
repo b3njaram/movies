@@ -47,7 +47,7 @@ export function rankSourcesForDevice(sources, { support = {}, quality = 'auto', 
       if (rank === target) bonus += 22;
     }
     return { ...src, deviceScore: (src.score || 0) + bonus, deviceWarning: (src.codec === 'HEVC' && !support.hevc) || (src.codec === 'AV1' && !support.av1) };
-  }).sort((a,b) => Number(b.kind==='http')-Number(a.kind==='http') || b.deviceScore - a.deviceScore || (b.seeders || 0) - (a.seeders || 0));
+  }).sort((a,b) => (b.kind==='http'?2:b.kind==='web'?1:0)-(a.kind==='http'?2:a.kind==='web'?1:0) || b.deviceScore - a.deviceScore || (b.seeders || 0) - (a.seeders || 0));
 }
 export function getRankedSources(sources, contentKey, video) {
   return rankSourcesForDevice(sources, {

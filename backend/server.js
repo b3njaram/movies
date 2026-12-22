@@ -46,6 +46,7 @@ import {
 import { searchSources, lookupRef, bytesToSize, describeRelease } from './sources.js';
 import {pickPlayableFile} from './playback-selection.js';
 import {parseHttpTarget,createHttpDiscovery,createProviderSettings} from './http-sources.js';
+import {playerPresets} from './web-providers.js';
 import { listAccounts, createAccount, updateAccount, adminSummary } from './admin.js';
 import { validatedFileRef, listSubtitleFiles, toVtt } from './subtitles.js';
 import { allowedByRating, maxAgeValue, cleanMarkers, safeContentKey, cleanDiscoverFilters } from './premium.js';
@@ -790,17 +791,17 @@ const discoverHttpSources=createHttpDiscovery();
 const httpProviderSettings=createProviderSettings();
 app.get('/api/admin/http-providers',requireAdmin,wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');
-  res.json(await httpProviderSettings.read());
+  res.json({...await httpProviderSettings.read(),presets:playerPresets()});
 }));
 app.put('/api/admin/http-providers',requireAdmin,wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');
-  res.json(await httpProviderSettings.save(req.body?.config,req.body?.version));
+  res.json({...await httpProviderSettings.save(req.body?.config,req.body?.version),presets:playerPresets()});
 }));
 app.get('/api/sources/http',withProfile,wrap(async(req,res)=>{
   const target=parseHttpTarget(req.query);
   await enforceTitleRating(req.profile,target.type,target.tmdbId);
   res.set('Cache-Control','no-store');
-  res.json(await discoverHttpSources(target,req.profile.lang==='es'?'es':'en'));
+  res.json(await discoverHttpSources(target,req.profile.lang==='es'?'es':'en',{adult:!req.profile.kids&&req.profile.maxAge>=18}));
 }));
 
 app.get('/api/sources', withProfile, wrap(async (req, res) => {
