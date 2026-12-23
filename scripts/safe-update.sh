@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ "${EUID:-$(id -u)}" -eq 0 ]; then
-  echo 'Run this script as your normal account, NOT with sudo; it elevates only Docker operations.' >&2
+  echo 'Run this script as your normal account, NOT with sudo; it elevates the private backup and Docker operations as needed.' >&2
   exit 1
 fi
 if docker info >/dev/null 2>&1; then PRIV=(); else PRIV=(sudo); fi
@@ -18,8 +18,12 @@ fi
 old=$(git rev-parse HEAD)
 backup_dir="$HOME/streamhub-backups"
 mkdir -p "$backup_dir"
+chmod 700 "$backup_dir"
 archive="$backup_dir/pre-update-$(date +%Y%m%d-%H%M%S).tar.gz"
-"${PRIV[@]}" python3 scripts/recovery.py backup --output "$archive"
+# Docker group access does not grant read access to root-owned bind-mounted
+# secrets (e.g. cast-signing-key). Keep their permissions intact.
+sudo -v
+sudo -- python3 scripts/recovery.py backup --output "$archive"
 echo "Verified pre-update archive: $archive"
 
 git pull --ff-only origin main

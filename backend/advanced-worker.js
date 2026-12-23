@@ -181,7 +181,7 @@ export function convertVideo(req,res,{url,seconds,height}) {
   const args=['-nostdin','-hide_banner','-loglevel','error'];
   if(seconds>0)args.push('-ss',String(seconds));
   args.push('-i',url,'-map','0:v:0','-map','0:a:0?','-sn','-dn','-c:v','libx264','-preset','ultrafast','-tune','zerolatency',
-    '-vf',`scale=-2:${height}:force_original_aspect_ratio=decrease`, '-maxrate',bitrate,'-bufsize',height===480?'2400k':'5000k',
+    '-vf',`scale=-2:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2`, '-maxrate',bitrate,'-bufsize',height===480?'2400k':'5000k',
     '-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-ac','2','-movflags','frag_keyframe+empty_moov+default_base_moof',
     '-f','mp4','pipe:1');
   streamFfmpeg(res,{command:FFMPEG,args,release:()=>{converting=false;}});
