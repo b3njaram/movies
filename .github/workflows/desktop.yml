@@ -1,0 +1,38 @@
+name: Desktop builds
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:desktop
+      - run: npm run build:ui
+      - name: Smoke test real Electron
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ./node_modules/.bin/electron desktop/test/electron-smoke.cjs --no-sandbox
+      - run: npx electron-builder
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamHub-Desktop-${{ runner.os }}
+          path: |
+            release/*.AppImage
+            release/*.deb
+            release/*.exe
+            release/*.dmg
+          if-no-files-found: error

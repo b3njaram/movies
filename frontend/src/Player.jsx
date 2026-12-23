@@ -24,10 +24,12 @@ import {
 import SourcesDrawer from './SourcesDrawer';
 import { LangChip } from './SourcePicker';
 import { contentKeyOf, cx, fmtSpeed, fmtTime } from './utils';
-import { getRankedSources, rememberSuccessfulSource, getQualityPref } from './compat';
-import {attachHls,discoverHttp,httpCandidates,isHttpSource,HTTP_ATTEMPTS} from './http-playback';
+import { getRankedSources, rememberSuccessfulSource, getQualityPref, torrentCandidates } from './compat';
+import {attachHls,discoverHttp,httpCandidates,isHttpSource,HTTP_ATTEMPTS,httpDiscoveryStatus} from './http-playback';
 import {isExternalSource,isWebSource,webCandidates,webUrl,WEB_ATTEMPTS} from './web-playback';
 import EmbeddedWebPlayer from './EmbeddedWebPlayer';
+import NativeWebPlayer from './NativeWebPlayer';
+import HttpSourceStatus from './HttpSourceStatus';
 import { useLocale } from './locale';
 import { nearestInDirection } from './tv-spatial';
 import {localDeviceId,localDeviceName} from './device';
@@ -41,7 +43,8 @@ const MAX_AUTO_SOURCES = 6;
 const TORRENT_FALLBACKS=8;
 const MAX_FALLBACKS = TORRENT_FALLBACKS+HTTP_ATTEMPTS+WEB_ATTEMPTS;
 const torrentFailures=failed=>[...failed].filter(link=>!String(link).startsWith('http:')&&!String(link).startsWith('web:')).length;
-const EXTERNAL_START_BUDGET_MS=75000;
+// Keep unlimited provider failures from delaying torrent fallback for minutes.
+const EXTERNAL_START_BUDGET_MS=45000;
 const STARTUP_TIMEOUT_MS = Number(import.meta.env.VITE_STARTUP_TIMEOUT_MS) || 45000;
 
 function loadVolume() {
@@ -135,6 +138,7 @@ export default function Player({ spec, onClose, onNext }) {
   // log of the sources this viewing has tried and what happened to each
   const [attempts, setAttempts] = useState([]);
   const attemptsRef = useRef([]);
+  const [httpStatus,setHttpStatus]=useState(null);
   const [searched, setSearched] = useState(null); // the player's own source search, reused by the drawer
   const [nowPlaying, setNowPlaying] = useState(null);
 
@@ -530,6 +534,7 @@ export default function Player({ spec, onClose, onNext }) {
       const connect = async (list) => {
         for (let i = 0; i < list.length; i++) {
           if (cancelled) return null;
+          if(failedRef.current.has(list[i].link))continue;
           if (i > 0) setMessage('That source did not respond \u2014 trying another\u2026');
           const cand = list[i];
           const c = cand.src || {};
@@ -546,11 +551,12 @@ export default function Player({ spec, onClose, onNext }) {
             seeders: c.seeders,
             indexer: c.indexer,
             kind: c.kind,
+            exclusionKey:c.exclusionKey,
           });
           try {
             if(isWebSource(c)){
               if(partyCode)throw new Error('External web players do not support watch parties.');
-              if(c.contentKey!==contentKey||!webUrl(c))throw new Error('Invalid web player for this title.');
+              if(c.contentKey!==contentKey||(!window.streamHubDesktop?.version&&!webUrl(c)))throw new Error('Invalid web player for this title.');
               return {data:{...c,fileName:c.title,hash:null,fileIndex:null,magnet:null},src:c,link:cand.link};
             }
             if(isHttpSource(c)){
@@ -569,12 +575,13 @@ export default function Player({ spec, onClose, onNext }) {
             if (cand.saved) markAttempt(cand.link, { title: data.torrentName }); // replace the placeholder
             markAttempt(
               cand.link,
-              { title: data.torrentName, quality: rel.quality, audio: rel.audio, lang: rel.lang, langAssumed: rel.langAssumed, size: data.fileSize },
+              { title: data.torrentName, exclusionKey:data.exclusionKey, hash:data.hash, quality: rel.quality, audio: rel.audio, lang: rel.lang, langAssumed: rel.langAssumed, size: data.fileSize },
               { fill: true }
             );
             return { data, src: cand.src, link: cand.link };
           } catch (e) {
             lastError = e;
+            if(e.code==='SOURCE_EXCLUDED')failedRef.current.add(cand.link);
             markAttempt(cand.link, { status: 'failed', reason: String(e.message || '').replace(/\s+/g, ' ').slice(0, 110) });
             if (e.code === 'AUTH') return null;
           }
@@ -594,7 +601,9 @@ export default function Player({ spec, onClose, onNext }) {
           try {
             httpSearchRef.current=await discoverHttp(api,spec,
               typeof AbortSignal.timeout==='function'?AbortSignal.timeout(7500):undefined);
+            if(!cancelled)setHttpStatus(httpDiscoveryStatus(httpSearchRef.current));
           }catch(e){
+            if(!cancelled)setHttpStatus(httpDiscoveryStatus(null,e));
             if(e.code==='AUTH'){if(!cancelled){setErrorText(e.message);setPhase('error');}return;}
             httpSearchRef.current={results:[],skipped:[]};
           }
@@ -617,7 +626,7 @@ export default function Player({ spec, onClose, onNext }) {
           }
         }
       }
-      if(!result&&!forced&&!cancelled&&spec.magnet&&!failedRef.current.has(spec.magnet)){
+      if(!result&&!forced&&!cancelled&&spec.type!=='tv'&&spec.magnet&&!failedRef.current.has(spec.magnet)){
         result=await connect([{link:spec.magnet,src:{indexer:spec.indexer},saved:true}]);
       }
 
@@ -634,10 +643,11 @@ export default function Player({ spec, onClose, onNext }) {
           const found = await api(`/api/sources?${params}`);
           const results = getRankedSources(found.results, contentKey);
           if (!cancelled) setSearched({ results: [...(httpSearchRef.current?.results||[]),...found.results], skipped: [...(httpSearchRef.current?.skipped||[]),...(found.skipped||[])], lang: found.lang });
-          const list = results
-            .filter((r) => r.seeders > 0 && r.link !== spec.magnet && !failedRef.current.has(r.link))
-            .slice(0, MAX_AUTO_SOURCES)
-            .map((r) => ({ link: r.link, src: r }));
+          const list = torrentCandidates(results,{
+            previous:spec.type==='tv'?spec.magnet:null,
+            failed:new Set([...failedRef.current,...(spec.type!=='tv'&&spec.magnet?[spec.magnet]:[])]),
+            limit:MAX_AUTO_SOURCES,indexer:spec.indexer
+          });
           if (!list.length && !lastError) {
             const n = failedRef.current.size;
             lastError = new Error(
@@ -652,6 +662,9 @@ export default function Player({ spec, onClose, onNext }) {
           }
         } catch (e) {
           lastError = e;
+          if(!cancelled&&e.code!=='AUTH'&&spec.type==='tv'&&spec.magnet&&!failedRef.current.has(spec.magnet)){
+            result=await connect([{link:spec.magnet,src:{indexer:spec.indexer},saved:true}]);
+          }
         }
       }
 
@@ -786,6 +799,18 @@ export default function Player({ spec, onClose, onNext }) {
     }).catch(() => notify('Could not read subtitle file.'));
   };
 
+  const onExcluded=source=>{
+    failedRef.current.add(source.link);
+    const row=attemptsRef.current.find(a=>a.link===source.link);
+    if(row?.status==='trying'){
+      markAttempt(source.link,{status:'failed',reason:'Excluded from future scans'});
+      if(phase==='resolving'||currentLinkRef.current===source.link&&!playedRef.current){
+        recoveryPositionRef.current=resumeAtRef.current;
+        setForced(null);setAttempt(n=>n+1);
+      }
+    }
+  };
+  
   // The current source connected but cannot be watched (decode error, or no picture ever arrived).
   // Unless the viewer picked it themselves, remember that and move on to the next-best source.
   const failCurrent = useCallback(
@@ -1471,25 +1496,23 @@ export default function Player({ spec, onClose, onNext }) {
       }
     };
     return <div ref={wrapRef} className="sh-player fixed inset-0 z-[200] bg-black text-white">
-      <EmbeddedWebPlayer key={stream.link} source={stream} spec={spec}
-        resumeAt={resumeAtRef.current} automatic={Boolean(stream.autoEligible&&!forced)}
-        onBack={finish} onSources={()=>setPickerOpen(v=>!v)}
-        onTorrent={()=>switchExternal('Switched to torrent playback.',true)}
-        onFail={reason=>switchExternal(reason)}
-        onProgress={(pos,d,paused,verified)=>{
+      {React.createElement(window.streamHubDesktop?.version?NativeWebPlayer:EmbeddedWebPlayer,{key:stream.link,source:stream,spec,suspended:pickerOpen,
+        resumeAt:resumeAtRef.current,automatic:Boolean(stream.autoEligible&&!forced),
+        onBack:finish,onSources:()=>setPickerOpen(v=>!v),
+        onTorrent:()=>switchExternal('Switched to torrent playback.',true),
+        onFail:reason=>switchExternal(reason),
+        onProgress:(pos,d,paused,verified)=>{
           const link=currentLinkRef.current;
           if(!playedRef.current&&link){
             playedRef.current=true;externalWindowRef.current=null;markAttempt(link,{status:'playing',reason:''});
             setNowPlaying(link);rememberSuccessfulSource(contentKey,stream.title);
           }
           resumedRef.current=true;setPlaying(!paused);
-          // Identity-free provider events can establish liveness, but cannot
-          // overwrite watch history or episode completion.
           if(verified){canReport.current=true;lastPos.current={t:pos,d};setDuration(d);setTime(pos);if(paused)reportNow();}
-        }}
-        onFinished={d=>{lastPos.current={t:d,d};reportNow();if(nextEp)onNext(nextEp);else onClose();}}/>
-      {pickerOpen&&<SourcesDrawer spec={spec} attempts={attempts} preloaded={searched}
-        suspended statusOf={statusOf} onClose={()=>setPickerOpen(false)}
+        },
+        onFinished:d=>{lastPos.current={t:d,d};reportNow();if(nextEp)onNext(nextEp);else onClose();}})}
+      {pickerOpen&&<SourcesDrawer spec={spec} attempts={attempts} preloaded={searched} httpStatus={httpStatus}
+        suspended statusOf={statusOf} onExcluded={onExcluded} onClose={()=>setPickerOpen(false)}
         onPick={source=>selectExternalSource(source)}
         onPickFix={source=>selectExternalSource(source,true)}
         onDownload={source=>download(source,spec)} onDownloadCurrent={downloadCurrent}/>}
@@ -1637,6 +1660,7 @@ export default function Player({ spec, onClose, onNext }) {
             <WarningIcon size={56} className="mx-auto text-nf-red" />
             <h2 className="mt-4 text-2xl font-bold"><Localized text={"We can't play this right now"} /></h2>
             <p className="mt-2 text-[#b3b3b3]">{t(errorText)}</p>
+            <HttpSourceStatus status={httpStatus}/>
             <div className="mt-7 flex flex-wrap justify-center gap-3">
               {spec.type !== 'raw' && (
                 <button onClick={() => setPickerOpen(true)} className="btn-white">
@@ -1652,7 +1676,7 @@ export default function Player({ spec, onClose, onNext }) {
                 >
                   <VolumeIcon size={18} /> <Localized text={"Try audio fix"} /></button>
               )}
-              <button onClick={() => {failedRef.current.clear();skipExternalRef.current=false;externalWindowRef.current=null;httpSearchRef.current=null;setAttempt((n) => n + 1);}} className="btn-gray">
+              <button onClick={() => {failedRef.current.clear();skipExternalRef.current=false;externalWindowRef.current=null;httpSearchRef.current=null;setHttpStatus(null);setAttempt((n) => n + 1);}} className="btn-gray">
                 <Localized text={"Try again"} /></button>
               <button onClick={finish} className="btn-gray">
                 <Localized text={"Go back"} /></button>
@@ -1973,9 +1997,10 @@ export default function Player({ spec, onClose, onNext }) {
         <SourcesDrawer
           spec={spec}
           attempts={attempts}
-          preloaded={searched}
+          preloaded={searched} httpStatus={httpStatus}
           suspended={phase==='ready'}
           statusOf={statusOf}
+          onExcluded={onExcluded}
           onClose={() => setPickerOpen(false)}
           onPick={(source) => {
             recoveryPositionRef.current=currentAbs();

@@ -1,5 +1,4 @@
 import { AdvancedAdmin } from './Advanced';
-import HttpProvidersAdmin from './HttpProvidersAdmin';
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
 import { useLocale } from './locale';
@@ -107,7 +106,6 @@ export default function Admin() {
           {mediaAudit.possibleDuplicates.length>0&&<details className="mt-3"><summary>{t('Possible duplicate groups')}</summary><ul className="mt-2 list-disc break-words pl-5">{mediaAudit.possibleDuplicates.map((g,i)=><li key={i}>{g.files.join(' · ')}</li>)}</ul></details>}
         </div>}
       </section>
-      <HttpProvidersAdmin />
       <AdvancedAdmin />
     </div>
   );

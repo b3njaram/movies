@@ -2,7 +2,7 @@ import { Localized } from './locale';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, setProfileId, getProfileId, BASE } from './api';
 import { AppContext } from './context';
-import { specFromItem } from './utils';
+import { specFromItem,contentKeyOf } from './utils';
 import Logo from './Logo';
 import Login from './Login';
 import Profiles from './Profiles';
@@ -328,7 +328,7 @@ export default function App() {
       if(source.kind==='http'||source.kind==='web')return notify('Downloads are not available for this HTTP source.');
       try {
         notify('Preparing download\u2026');
-        const d = await api('/api/stream', { method: 'POST', body: { link: source.link, season: spec.season, episode: spec.episode } });
+        const d = await api('/api/stream', { method: 'POST', body: { link: source.link, season: spec.season, episode: spec.episode,contentKey:contentKeyOf(spec) } });
         const url = `${BASE}/api/download?hash=${d.hash}&index=${d.fileIndex}&name=${encodeURIComponent(d.fileName)}`;
         const a = document.createElement('a');
         a.href = url;
@@ -348,7 +348,7 @@ export default function App() {
   const saveToLibrary = useCallback(async (source, spec = {}) => {
     if(source.kind==='http'||source.kind==='web')return notify('Downloads are not available for this HTTP source.');
     try {
-      const data = await api('/api/stream', {method:'POST',body:{link:source.link,season:spec.season,episode:spec.episode,contentKey:spec.contentKey}});
+      const data = await api('/api/stream', {method:'POST',body:{link:source.link,season:spec.season,episode:spec.episode,contentKey:contentKeyOf(spec)}});
       const key = spec.contentKey || (spec.type==='tv' ? `tv:${spec.tmdbId}:s${spec.season}e${spec.episode}` : spec.type==='movie' ? `movie:${spec.tmdbId}` : data.contentKey);
       const result=await api('/api/downloads/queue',{method:'POST',body:{hash:data.hash,index:data.fileIndex,contentKey:key,
         title:spec.title||data.fileName,mediaType:spec.type||'raw',tmdbId:spec.tmdbId||null,season:spec.season,episode:spec.episode}});

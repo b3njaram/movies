@@ -29,3 +29,29 @@ test('Unicode anime titles and romanized aliases remain searchable',()=>{
   const queries=buildQueries({type:'tv',title:'Jujutsu Kaisen',altTitles:['呪術廻戦'],season:1,episode:4,anime:true});
   assert.ok(queries.includes('呪術廻戦 - 04'));
 });
+
+test('part numbers, multi-season ranges and explicit season contradictions do not become season one',async()=>{
+  const {episodeContext,unknownEpisodeContext,episodeMatch,episodeScope}=await import('../episode-match.js');
+  // A synthetic catalog: parts are NOT identical to season numbers.
+  const catalog={title:'Adventure Series',seasons:[{number:1,name:'Early Adventure & Second Adventure',episodeCount:26},{number:2,name:'Part 7: Distant Race',episodeCount:12}]};
+  const ctx=episodeContext(catalog,1,1);
+  assert.equal(episodeMatch('Adventure Series Part 7 Episode 01',1,1,{context:ctx}),false);
+  assert.equal(episodeMatch('Adventure Series Part 7 S01E01',1,1,{context:ctx}),false);
+  assert.equal(episodeMatch('Distant Race - 01',1,1,{context:ctx}),false);
+  assert.equal(episodeMatch('Distant Race S01E01',1,1,{context:ctx}),false);
+  assert.equal(episodeMatch('Second Adventure S01E01',1,1,{context:ctx}),false);
+  assert.equal(episodeMatch('Adventure Series - 01',1,1,{context:unknownEpisodeContext()}),false);
+  assert.equal(episodeMatch('Adventure Series S01E01',1,1,{context:unknownEpisodeContext()}),true);
+  assert.equal(episodeMatch('Adventure Series S01E01',1,1,{context:ctx}),true);
+  assert.equal(episodeMatch('Adventure Series - 01',1,1,{context:ctx}),false);
+  assert.equal(eligibleEpisodeRelease('Adventure Series S01 to S05+OVAs (Part 01-06)',1,1,{context:ctx}),true);
+  assert.equal(eligibleEpisodeRelease('Adventure Series Season 7 - 01',1,1),false);
+  assert.equal(episodeScope('S02-S05',1,null,{collection:true}).ok,false);
+  assert.equal(episodeEvidence('Adventure Series_S01E01_S02E01').kind,'ambiguous');
+  assert.equal(episodeMatch('Adventure Series Part VII Episode 01',1,1),false);
+  const second=episodeContext(catalog,2,1);
+  assert.equal(episodeMatch('Adventure Series Part 7 Episode 01',2,1,{context:second}),true);
+  assert.equal(episodeMatch('Adventure Series absolute 27',2,1,{context:second}),true);
+  assert.equal(episodeMatch('Adventure Series - 27',2,1,{context:second}),false);
+  assert.equal(episodeMatch('Adventure Series absolute 27',2,1),false);
+});

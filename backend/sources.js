@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import {episodeEvidence,eligibleEpisodeRelease,matchesEpisode} from './episode-match.js';
+import {releaseLink,torrentHashKey} from './source-link.js';
+import {episodeEvidence,eligibleEpisodeRelease,episodeMatch,episodeScope} from './episode-match.js';
 // Keep the search and release parser independent of the database-backed TMDB client.
 function httpError(status,message,code){return Object.assign(new Error(message),{status,...(code?{code}:{})});}
 import {isLikelyVideoRelease,isBrowserIncompatibleContainer} from './playback-selection.js';
@@ -15,9 +16,9 @@ const refs = new Map();
 const REF_TTL_MS = 60 * 60 * 1000;
 const REF_MAX = 2000;
 
-export function makeRef(url) {
+export function makeRef(url,sourceKey=null) {
   const token = crypto.randomBytes(9).toString('base64url');
-  refs.set(token, { url, at: Date.now() });
+  refs.set(token, { url, sourceKey, at: Date.now() });
   if (refs.size > REF_MAX) {
     const oldest = [...refs.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 200);
     for (const [k] of oldest) refs.delete(k);
@@ -29,6 +30,22 @@ export function lookupRef(ref) {
   const entry = refs.get(ref.replace(/^ref:/, ''));
   if (!entry || Date.now() - entry.at > REF_TTL_MS) return null;
   return entry.url;
+}
+
+export function torrentSourceKey(raw){
+  const key=torrentHashKey(raw?.infoHash)||torrentHashKey(raw?.magnetUrl)||torrentHashKey(raw?.downloadUrl);
+  if(key)return key;
+  // Hash the stable indexer release identity, never the ephemeral ref token.
+  return 'release:'+crypto.createHash('sha256').update(JSON.stringify([
+    raw?.indexerId||raw?.indexer||'',raw?.guid||[raw?.title||'',raw?.size||0]
+  ])).digest('hex');
+}
+export function sourceKeyForLink(link){
+  const key=torrentHashKey(link);
+  if(key)return key;
+  if(typeof link!=='string'||!link.startsWith('ref:'))return null;
+  const entry=refs.get(link.slice(4));
+  return entry&&Date.now()-entry.at<=REF_TTL_MS?entry.sourceKey:null;
 }
 
 // ---------------------------------------------------------------------------
@@ -224,9 +241,9 @@ export function scoreRelease(p, seeders, sizeBytes, want = {}) {
   else if (seeders < 3) s -= 15;
 
   if (want.type === 'tv' && want.episode != null) {
-    if (matchesEpisode({kind:'episode',season:p.season,episode:p.episode},want.season,want.episode)) s += 65;
-    else if (p.pack && p.packSeason === want.season) s -= 20; // prefer an exact episode over huge packs
-    else if (p.pack && p.packSeason == null) s -= 10;
+    if (p.episodeMatchRank===3) s += 65;
+    else if (p.episodeMatchRank===2) s -= 20;
+    else if (p.episodeMatchRank===1) s -= 90;
     else s -= 1000; // different episode / different season
   }
   return Math.round(s);
@@ -268,9 +285,6 @@ export function buildQueries({ type, title, altTitles = [], year, season, episod
   return [...new Set([...exact,...numbered,...bases.map(n=>`${n} ${sxx}`)])];
 }
 
-function magnetFromHash(hash, name) {
-  return `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(name || hash)}`;
-}
 
 // ---------------------------------------------------------------------------
 // Asking Prowlarr. One call across ALL indexers is only as fast as the slowest one (indexers behind
@@ -397,26 +411,28 @@ export async function searchSources({ prowlarrUrl, apiKey, ...want }) {
     if (!isLikelyVideoRelease(raw.title, raw.size)) continue; // never offer subtitle-only or tiny releases
     const dedupeKey = raw.infoHash || raw.guid || `${raw.title}:${raw.size}`;
     if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-
-    const link =
-      raw.magnetUrl ||
-      (raw.infoHash ? magnetFromHash(raw.infoHash, raw.title) : null) ||
-      (raw.downloadUrl ? makeRef(raw.downloadUrl) : null);
+    const exclusionKey=torrentSourceKey(raw);
+    if(want.excludedKeys?.has(exclusionKey))continue;
+    const link=releaseLink(raw,prowlarrUrl,url=>makeRef(url,exclusionKey));
     if (!link) continue;
 
     if (variants.length && !titleMatches(raw.title, variants, want.type === 'movie' ? want.year : null)) continue;
 
     const parsed = parseRelease(raw.title, want.title);
     if (want.type === 'tv' && want.episode != null) {
-      if (!eligibleEpisodeRelease(raw.title, want.season, want.episode)) continue;
+      const options={context:want.episodeContext};
+      if (!eligibleEpisodeRelease(raw.title, want.season, want.episode,options)) continue;
+      const scope=episodeScope(raw.title,want.season,want.episodeContext,{collection:true,extras:true});
+      parsed.episodeMatchRank=episodeMatch(raw.title,want.season,want.episode,options)?3:scope.provenSeason&&!scope.collection?2:1;
     }
+    seen.add(dedupeKey);
     const seeders = raw.seeders ?? 0;
     const score = want.type ? scoreRelease(parsed, seeders, raw.size, { ...want, lang: pref }) : seeders;
     const fit = languageFit(parsed, pref);
 
     out.push({
       id: dedupeKey,
+      exclusionKey,
       title: raw.title,
       size: bytesToSize(raw.size),
       sizeBytes: raw.size || 0,
@@ -430,6 +446,7 @@ export async function searchSources({ prowlarrUrl, apiKey, ...want }) {
       codec: parsed.hevc ? 'HEVC' : parsed.av1 ? 'AV1' : parsed.h264 ? 'H.264' : null,
       hdr: parsed.hdr,
       pack: parsed.pack,
+      episodeMatchRank:parsed.episodeMatchRank||0,
       audio: parsed.audio,
       lang: parsed.langLabel,
       langs: parsed.languages,
@@ -445,7 +462,7 @@ export async function searchSources({ prowlarrUrl, apiKey, ...want }) {
     });
   }
 
-  out.sort((a, b) => b.score - a.score || b.seeders - a.seeders);
+  out.sort((a, b) => b.episodeMatchRank-a.episodeMatchRank || b.score - a.score || b.seeders - a.seeders);
   return { results: out.slice(0, 40), skipped };
 }
 

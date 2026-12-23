@@ -1,7 +1,8 @@
 import { Localized } from './locale';
-import React, { useEffect, useState } from 'react';
+import HttpSourceStatus from './HttpSourceStatus';
+import React, { useEffect, useMemo, useState } from 'react';
 import { api, BASE } from './api';
-import {discoverHttp,sourceQuery} from './http-playback';
+import {discoverHttp,sourceQuery,httpDiscoveryStatus} from './http-playback';
 import {isExternalSource,isWebSource} from './web-playback';
 import { scanSource, serialSourceCheck, applyProbedLanguage } from './source-check';
 import { contentKeyOf } from './utils';
@@ -10,6 +11,7 @@ import { DownloadIcon, PlayIcon, VolumeIcon, WarningIcon } from './Icons';
 import { cx } from './utils';
 import { getRankedSources, getQualityPref, setQualityPref } from './compat';
 import { useLocale } from './locale';
+import {useTorrentExclusions,isExcluded,ExcludeSourceButton,ExcludedSources} from './source-exclusions';
 
 const QUALITY_STYLE = {
   '2160p': 'bg-purple-600',
@@ -84,7 +86,7 @@ const STATUS = {
 };
 
 // One release found on the indexers: play, audio fix, device download or server save.
-export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check = null, status = null, compact = false }) {
+export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, onExclude, check = null, status = null, compact = false }) {
   const { t } = useLocale();
   const [saving, setSaving] = useState(false);
   const save = async () => {
@@ -112,7 +114,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
           <span>{source.indexer}</span>
           {source.codec && <span>{source.codec}</span>}
           {source.source && <span>{source.source}</span>}
-          {isWebSource(source)&&<span>{t(source.requiresGesture?'Automatic attempt · may need play':source.experimental?'Automatic attempt · experimental':source.autoEligible?'Automatic fallback':'Manual only')}</span>}
+          {isWebSource(source)&&<span>{t(source.autoEligible===false?'Manual only':source.requiresGesture?'Automatic attempt · may need play':source.experimental?'Automatic attempt · experimental':source.autoEligible?'Automatic fallback':'Manual only')}</span>}
           {source.audio && (
             <span className={cx('font-bold', safeAudio ? 'text-emerald-400' : 'text-amber-400')} title={safeAudio ? 'Plays everywhere' : 'This audio format is silent in many browsers'}>
               {source.audio}
@@ -162,6 +164,7 @@ export function SourceRow({ source, onPick, onPickFix, onDownload, onSave, check
             <DownloadIcon size={16} />
           </button>
         )}
+        {!direct&&<ExcludeSourceButton source={source} onExclude={onExclude}/>}
         {!direct && onSave && (
           <button
             type="button"
@@ -190,7 +193,7 @@ export function SkippedNote({ skipped }) {
 
 // Lists releases found through Prowlarr for a movie / episode, best match for your language first.
 // `preloaded` lets the player hand over the search it already ran, so the list opens instantly.
-export default function SourcePicker({ spec, onPick, onPickFix, onDownload, statusOf, preloaded, showLang = true, compact = false, suspended = false, className = '' }) {
+export default function SourcePicker({ spec, onPick, onPickFix, onDownload, statusOf, preloaded, inheritedHttpStatus, onExcluded, showLang = true, compact = false, suspended = false, className = '' }) {
   const { profile, saveToLibrary } = useApp();
   const onSave = saveToLibrary && spec.tmdbId && (spec.type === 'movie' || (spec.type === 'tv' && spec.season != null && spec.episode != null))
     ? (source) => saveToLibrary(source, spec) : null;
@@ -198,8 +201,11 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
   const { t } = useLocale();
   const [quality, setQuality] = useState(getQualityPref);
   const [checks, setChecks] = useState({});
+  const [httpStatus,setHttpStatus]=useState(null);
   const [scanPaused, setScanPaused] = useState(false);
-  const usable = preloaded && preloaded.lang === lang ? preloaded : null;
+  const exclusions=useTorrentExclusions(profile?.id);
+  const [refresh,setRefresh]=useState(0);
+  const usable = !refresh&&preloaded && preloaded.lang === lang ? preloaded : null;
   const [state, setState] = useState(() =>
     usable ? { loading: false, results: usable.results, skipped: usable.skipped || [], error: '' } : { loading: true, results: [], skipped: [], error: '' }
   );
@@ -218,7 +224,7 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
       api(`/api/sources?${params}`,{signal:controller.signal})
     ];
     // Show direct results immediately even if a torrent indexer is still slow.
-    tasks[0].then(d=>{if(alive)setState(v=>({...v,results:d.results||[]}));}).catch(()=>{});
+    tasks[0].then(d=>{if(alive){setState(v=>({...v,results:d.results||[]}));setHttpStatus(httpDiscoveryStatus(d));}}).catch(e=>{if(alive)setHttpStatus(httpDiscoveryStatus(null,e));});
     Promise.allSettled(tasks).then(([http,torrent])=>{
       if(!alive)return;
       const direct=http.status==='fulfilled'?http.value:{results:[],skipped:[]};
@@ -229,14 +235,16 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
     });
     return ()=>{alive=false;controller.abort();};
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spec.type, spec.title, spec.year, spec.tmdbId, spec.season, spec.episode, lang, usable]);
+  }, [spec.type, spec.title, spec.year, spec.tmdbId, spec.season, spec.episode, lang, usable, refresh]);
 
+  const visibleResults=useMemo(()=>state.results.filter(s=>!isExcluded(exclusions.items,s)),[state.results,exclusions.items]);
+  const exclude=async source=>{if(await exclusions.exclude(source))onExcluded?.(source);};
   useEffect(() => {
     setChecks({});
-    if (state.loading || !state.results.length || suspended || scanPaused) return;
+    if (state.loading || !exclusions.loaded || !visibleResults.length || suspended || scanPaused) return;
     const controller = new AbortController();
     const signal = controller.signal;
-    const ranked = getRankedSources(state.results, contentKeyOf(spec));
+    const ranked = getRankedSources(visibleResults, contentKeyOf(spec));
     const run = async () => {
       for (const source of ranked) {
         if (signal.aborted) return;
@@ -255,7 +263,7 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
     };
     void run();
     return () => controller.abort();
-  }, [state.results, state.loading, suspended, scanPaused, profile?.id, spec.type, spec.tmdbId, spec.season, spec.episode]);
+  }, [visibleResults, exclusions.loaded, state.loading, suspended, scanPaused, profile?.id, spec.type, spec.tmdbId, spec.season, spec.episode]);
 
   const checked = Object.values(checks).filter(c => !['waiting','checking'].includes(c.state)).length;
   return (
@@ -270,6 +278,7 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
           </select>
         </label>
       </div>
+      {!inheritedHttpStatus&&<HttpSourceStatus status={httpStatus}/>}
       {state.loading && (
         <div className="flex items-center gap-3 px-3 py-6 text-sm text-[#b3b3b3]">
           <span className="h-5 w-5 animate-spin rounded-full border-2 border-white/20 border-t-nf-red" />
@@ -277,12 +286,12 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
         </div>
       )}
       {state.error && <p className="px-3 py-4 text-sm text-[#e87c03]">{t(state.error)}</p>}
-      {!state.loading && !state.error && state.results.length === 0 && (
+      {!state.loading && !state.error && visibleResults.length === 0 && (
         <p className="px-3 py-4 text-sm text-[#b3b3b3]">{t('No HTTP or torrent sources found for this title.')}</p>
       )}
-      {!state.loading && state.results.length > 0 && (
+      {!state.loading && visibleResults.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 text-xs text-white/60">
-          <span>{(scanPaused || suspended) ? t('Playback testing paused') : `${t('Playback tests')}: ${checked}/${state.results.length}`}</span>
+          <span>{(scanPaused || suspended) ? t('Playback testing paused') : `${t('Playback tests')}: ${checked}/${visibleResults.length}`}</span>
           <button type="button" disabled={suspended} className="rounded border border-white/30 px-2 py-1 hover:bg-white/10 disabled:opacity-50" onClick={()=>setScanPaused(v=>!v)}>
             {t(scanPaused ? 'Restart tests' : 'Pause tests')}
           </button>
@@ -290,10 +299,11 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
         </div>
       )}
       <div className={cx('thin-scroll', !compact && 'max-h-[340px] overflow-y-auto')}>
-        {getRankedSources(state.results.map(s=>applyProbedLanguage(s,checks[String(s.id)],lang)), contentKeyOf(spec)).map((s) => (
-          <SourceRow key={s.id} source={s} onPick={onPick} onPickFix={onPickFix} onDownload={onDownload} onSave={onSave} check={checks[String(s.id)] || (!scanPaused && !suspended ? {state:'waiting'} : null)} status={statusOf ? statusOf(s) : null} compact={compact} />
+        {getRankedSources(visibleResults.map(s=>applyProbedLanguage(s,checks[String(s.id)],lang)), contentKeyOf(spec)).map((s) => (
+          <SourceRow key={s.id} source={s} onPick={onPick} onPickFix={onPickFix} onDownload={onDownload} onSave={onSave} onExclude={exclude} check={checks[String(s.id)] || (!scanPaused && !suspended ? {state:'waiting'} : null)} status={statusOf ? statusOf(s) : null} compact={compact} />
         ))}
       </div>
+      <ExcludedSources exclusions={exclusions} onRestore={()=>setRefresh(n=>n+1)}/>
       <SkippedNote skipped={state.skipped} />
     </div>
   );

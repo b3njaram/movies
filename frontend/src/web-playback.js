@@ -1,8 +1,8 @@
 export const isWebSource=source=>source?.kind==='web';
 export const isExternalSource=source=>source?.kind==='http'||isWebSource(source);
-export const WEB_ATTEMPTS=6;
+export const WEB_ATTEMPTS=10;
 export function webCandidates(sources,failed,ranked,key){
-  return ranked((sources||[]).filter(s=>isWebSource(s)&&s.autoEligible&&s.contentKey===key&&!failed.has(s.link)))
+  return ranked((sources||[]).filter(s=>isWebSource(s)&&s.autoEligible&&(!s.desktopOnly||globalThis.window?.streamHubDesktop?.version)&&s.contentKey===key&&!failed.has(s.link)))
     .slice(0,Math.max(0,WEB_ATTEMPTS-[...failed].filter(x=>String(x).startsWith('web:')).length));
 }
 const origins={vidrift:'https://embed.vidrift.net',vidlove:'https://player.vidlove.cc',vidsrc:'https://vidsrc.sh',

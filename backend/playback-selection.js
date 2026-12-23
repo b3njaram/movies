@@ -1,4 +1,4 @@
-import {episodeEvidence,matchesEpisode} from './episode-match.js';
+import {episodeEvidence,episodeMatch,episodeScope} from './episode-match.js';
 // Pure source and torrent-file selection rules, shared by search and playback.
 // Never present subtitle/metadata-only releases as playable videos.
 const VIDEO_EXT = /\.(?:mp4|mkv|avi|mov|webm|m4v|ts|wmv)$/i;
@@ -21,32 +21,46 @@ export function isBrowserIncompatibleContainer(name) {
   return /\.(?:avi|wmv)$/i.test(String(name || '').trim());
 }
 
-export function pickPlayableFile(fileStats, season, episode, releaseTitle = '') {
-  if (!Array.isArray(fileStats)) return null;
+export function matchingPlayableFiles(fileStats, season, episode, releaseTitle = '', context = null) {
+  if (!Array.isArray(fileStats)) return [];
   const videos = fileStats
     .map(f => ({ ...f, path: String(f.path || f.name || '') }))
     .filter(f => VIDEO_EXT.test(f.path) && !/(?:^|[\s._/-])sample(?:[\s._/-]|$)/i.test(f.path))
     .filter(f => !Number.isFinite(Number(f.length)) || Number(f.length) <= 0 || Number(f.length) >= MIN_VIDEO_FILE_BYTES);
-  if (!videos.length) return null;
-  const largest = arr => [...arr].sort((a, b) => (Number(b.length) || 0) - (Number(a.length) || 0))[0];
-  if (season == null || episode == null) return largest(videos);
+  if (!videos.length) return [];
+  if (season == null && episode == null) return videos;
+  if (season == null || episode == null) return [];
   const s = Number(season), e = Number(episode);
-  if (!Number.isSafeInteger(s) || !Number.isSafeInteger(e) || s < 0 || e < 1) return null;
-  // Parse the actual filename, not its containing folder. A season-pack
-  // folder named S01E01 must not turn every file inside it into episode one.
-  const entries=videos.map(f=>({f,e:episodeEvidence(f.path.split(/[\\/]/).pop())}));
-  const hits=entries.filter(({f,e:ev})=>{
-    if(ev.kind!=='episode')return false;
-    if(ev.season!==null)return matchesEpisode(ev,s,e);
-    const parent=f.path.split(/[\\/]/).slice(0,-1).reverse().map(episodeEvidence).find(x=>x.kind==='pack'&&x.season!==null);
-    if(parent)return matchesEpisode({...ev,season:parent.season},s,e);
-    const release=episodeEvidence(releaseTitle);
-    if(release.kind==='pack'&&release.season!==null)return matchesEpisode({...ev,season:release.season},s,e);
-    return matchesEpisode(ev,s,e);
-  });
-  if(hits.length)return largest(hits.map(x=>x.f));
-  // Only trust an untagged singleton when the verified release name is an
-  // exact episode. No largest-file fallback for unknown or conflicting packs.
-  if(entries.length===1&&entries[0].e.kind==='unknown'&&matchesEpisode(episodeEvidence(releaseTitle),s,e))return entries[0].f;
-  return null;
+  if (!Number.isSafeInteger(s) || !Number.isSafeInteger(e) || s < 0 || e < 1) return [];
+  const release=episodeEvidence(releaseTitle);
+  const pack=release.kind==='pack';
+  const releaseScope=episodeScope(releaseTitle,s,context,{collection:pack,extras:pack});
+  if(!releaseScope.ok||release.kind==='ambiguous')return [];
+  if(release.kind==='episode'&&!episodeMatch(releaseTitle,s,e,{context}))return [];
+  const hits=[];
+  const entries=videos.map(f=>({f,segments:f.path.split(/[\\/]/)}));
+  for(const {f,segments} of entries){
+    const leaf=segments.at(-1);
+    const ancestors=segments.slice(0,-1);
+    const parent=ancestors.map(name=>episodeScope(name,s,context,{collection:true,extras:true}));
+    if(parent.some(p=>!p.ok)||ancestors.some(name=>{const ev=episodeEvidence(name);return ev.kind==='episode'&&!episodeMatch(name,s,e,{context,inheritedSeason:parent.some(p=>p.provenSeason)});}))continue;
+    const leafScope=episodeScope(leaf,s,context);
+    if(!leafScope.ok)continue;
+    const inherited=parent.some(p=>p.provenSeason)||(!releaseScope.collection&&releaseScope.provenSeason);
+    if(episodeMatch(leaf,s,e,{context,inheritedSeason:inherited})){
+      // In a multi-season collection, a bare E01 cannot establish which
+      // season it belongs to, even when season one was requested.
+      const ev=episodeEvidence(leaf);
+      if((releaseScope.collection||parent.some(p=>p.collection))&&!inherited&&!leafScope.provenSeason&&ev.season===null&&!ev.absolute)continue;
+      const confidence=ev.season!==null?3:ev.absolute||leafScope.provenSeason||inherited?2:1;
+      hits.push({...f,episodeConfidence:confidence});
+    }else if(entries.length===1&&episodeEvidence(leaf).kind==='unknown'&&release.kind==='episode'&&episodeMatch(releaseTitle,s,e,{context})){
+      hits.push({...f,episodeConfidence:0});
+    }
+  }
+  return hits;
+}
+export function pickPlayableFile(fileStats, season, episode, releaseTitle = '', context=null) {
+  return matchingPlayableFiles(fileStats,season,episode,releaseTitle,context)
+    .sort((a,b)=>(b.episodeConfidence??0)-(a.episodeConfidence??0)||(Number(b.length)||0)-(Number(a.length)||0))[0]||null;
 }

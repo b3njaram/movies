@@ -1,8 +1,11 @@
 import { Localized, useLocale } from './locale';
 import React from 'react';
+import HttpSourceStatus from './HttpSourceStatus';
 import { DownloadIcon, CloseIcon } from './Icons';
 import SourcePicker, { LangChip, LangToggle } from './SourcePicker';
 import { cx } from './utils';
+import {useApp} from './context';
+import {useTorrentExclusions,isExcluded,ExcludeSourceButton,ExcludedSources} from './source-exclusions';
 
 const SAFE_AUDIO = new Set(['AAC', 'Opus', 'MP3']);
 
@@ -13,7 +16,7 @@ const STATE = {
   switched: { label: 'Replaced when you chose another source', tone: 'text-white/60', box: 'border-white/10 bg-white/[0.03]' },
 };
 
-function AttemptRow({ a, index, onDownload, onDownloadCurrent }) {
+function AttemptRow({ a, index, onDownload, onDownloadCurrent,onExclude,excluded }) {
   const { t } = useLocale();
   const st = STATE[a.status] || STATE.trying;
   const playing = a.status === 'playing';
@@ -37,7 +40,8 @@ function AttemptRow({ a, index, onDownload, onDownloadCurrent }) {
           </p>
         </div>
       </div>
-      {a.kind!=='http' && a.kind!=='web' && <button
+      <div className="flex flex-wrap items-center gap-2">
+      {a.kind!=='http' && a.kind!=='web' && !excluded && <button
         onClick={() => (playing ? onDownloadCurrent() : onDownload({ link: a.link, title: a.title }))}
         className={cx(
           'mt-2 flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-bold transition-colors',
@@ -46,12 +50,18 @@ function AttemptRow({ a, index, onDownload, onDownloadCurrent }) {
       >
         <DownloadIcon size={14} /> {t(playing ? 'Download this file' : 'Download')}
       </button>}
+      {excluded?<span className="mt-2 text-xs text-white/60">{t('Excluded from future scans')}</span>:<span className="mt-2"><ExcludeSourceButton source={a} onExclude={onExclude}/></span>}
+      </div>
     </div>
   );
 }
 
 // A side panel, not a modal: the video keeps playing (and keeps its shortcuts) while it is open.
-export default function SourcesDrawer({ spec, attempts, preloaded, suspended, statusOf, onClose, onPick, onPickFix, onDownload, onDownloadCurrent }) {
+export default function SourcesDrawer({ spec, attempts, preloaded, httpStatus, suspended, statusOf, onClose, onPick, onPickFix, onDownload, onDownloadCurrent, onExcluded }) {
+  const {profile}=useApp();
+  const exclusions=useTorrentExclusions(profile?.id);
+  const exclude=async source=>{if(await exclusions.exclude(source))onExcluded?.(source);};
+  const visibleAttempts=attempts.filter(a=>a.status==='playing'||!isExcluded(exclusions.items,a));
   return (
     <aside
       role="complementary"
@@ -67,26 +77,29 @@ export default function SourcesDrawer({ spec, attempts, preloaded, suspended, st
 
       <div className="thin-scroll flex-1 space-y-5 overflow-y-auto px-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
         <LangToggle />
+        <HttpSourceStatus status={httpStatus}/>
 
         <section>
           <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/50"><Localized text={"This viewing"} /></h4>
-          {attempts.length === 0 ? (
+          {visibleAttempts.length === 0 ? (
             <p className="text-sm text-[#b3b3b3]"><Localized text={"Nothing has been tried yet."} /></p>
           ) : (
             <div className="space-y-2">
-              {attempts.map((a, i) => (
-                <AttemptRow key={a.link} a={a} index={i} onDownload={onDownload} onDownloadCurrent={onDownloadCurrent} />
+              {visibleAttempts.map((a, i) => (
+                <AttemptRow key={a.link} a={a} index={i} onDownload={onDownload} onDownloadCurrent={onDownloadCurrent} onExclude={exclude} excluded={isExcluded(exclusions.items,a)} />
               ))}
             </div>
           )}
         </section>
 
+        {spec.type==='raw'&&<ExcludedSources exclusions={exclusions}/>}
         {spec.type !== 'raw' && (
           <section>
             <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/50"><Localized text={"All sources"} /></h4>
             <SourcePicker
               spec={spec}
               preloaded={preloaded}
+              inheritedHttpStatus={httpStatus}
               suspended={suspended}
               statusOf={statusOf}
               showLang={false}
@@ -94,6 +107,7 @@ export default function SourcesDrawer({ spec, attempts, preloaded, suspended, st
               onPick={onPick}
               onPickFix={onPickFix}
               onDownload={onDownload}
+              onExcluded={onExcluded}
               className="!bg-transparent !p-0"
             />
           </section>

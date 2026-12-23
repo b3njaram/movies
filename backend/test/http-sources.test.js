@@ -54,8 +54,8 @@ test('no configured providers is an empty success; configuration save is validat
   const dir=await mkdtemp(path.join(tmpdir(),'sh-http-'));
   try{
     const file=path.join(dir,'http-providers.json');
-    const lookup=createHttpDiscovery({configPath:file});
-    assert.deepEqual(await lookup(target,'en'),{results:[],skipped:[],configured:0,lang:'en'});
+    const lookup=createHttpDiscovery({configPath:file,automaticWeb:false});
+    assert.deepEqual(await lookup(target,'en'),{results:[],skipped:[],configured:0,lang:'en',configuration:'unconfigured'});
     const settings=createProviderSettings(file);const current=await settings.read();
     const c=config(provider({catalog:{[target.contentKey]:[media()]}}));
     assert.deepEqual(validateProviderConfig(c),c);
@@ -67,7 +67,7 @@ test('no configured providers is an empty success; configuration save is validat
     assert.equal((await lookup(target,'en')).results.length,0);
     await writeFile(file,'oops');
     await assert.rejects(settings.read(),/invalid JSON/);
-    assert.equal((await lookup(target,'en')).results.length,0);
+    assert.equal((await lookup(target,'en')).configuration,'invalid');
   }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('direct URL templates require exact episode mapping and allowlisted HTTPS hosts',async()=>{
@@ -92,4 +92,45 @@ test('failed provider metadata lookup has a short per-endpoint cooldown without 
     assert.equal((await resolve(target,'es')).results.length,1);
     assert.deepEqual([bad,good],[1,2]);
   }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('fresh server discovers built-in web routes without a configuration file or consent record',async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'sh-default-web-'));
+  try{
+    const file=path.join(dir,'http-providers.json');
+    const lookup=createHttpDiscovery({configPath:file,lookupImdb:async()=> 'tt1234567'});
+    const result=await lookup(target,'en',{adult:true,desktop:true});
+    assert.equal(result.configuration,'configured');
+    assert.equal(result.configured,9);
+    assert.equal(result.results.length,8); // movie-only KinoHub is not a TV route
+    assert.equal(result.results.filter(x=>x.autoEligible).length,6);
+    assert.ok(result.results.every(x=>x.contentKey===target.contentKey&&x.providerId!=='hianime'));
+    assert.equal((await lookup(target,'en',{adult:false,desktop:true})).results.length,0);
+    assert.equal((await lookup(target,'en',{adult:false,desktop:true})).configuration,'restricted');
+    const next=parseHttpTarget({type:'tv',tmdbId:78,season:7,episode:1});
+    assert.ok((await lookup(next,'en',{adult:true,desktop:true})).results.every(x=>x.contentKey===next.contentKey));
+    await writeFile(file,'invalid');
+    const fallback=await lookup(target,'en',{adult:true,desktop:true});
+    assert.equal(fallback.results.length,8);assert.ok(fallback.skipped.includes('Invalid optional provider configuration'));
+    await writeFile(file,JSON.stringify({providers:[provider({catalog:{[target.contentKey]:[media()]}})],webProviders:[]}));
+    const hybrid=await lookup(target,'en',{adult:true,desktop:true});
+    assert.equal(hybrid.results[0].kind,'http');
+    assert.equal(hybrid.results.length,9);
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('search catalog accepts only a unique exact canonical series and episode, and validates URL hosts',async()=>{
+  const p=provider({endpoint:'https://catalog.example.com/search'});
+  const wrong={season:1,episode:3,sources:[media('wrong')]};
+  const exact={season:2,episode:3,sources:[media('correct'),media('bad','hls','https://other.example.com/foreign')]};
+  const row={type:'tv',tmdbId:12,episodes:[wrong,exact]};
+  const invoke=matches=>resolveHttpSources(config(p),target,'en',{request:async url=>{
+    assert.equal(url.searchParams.get('tmdbId'),'12');
+    assert.equal(url.searchParams.get('season'),'2');
+    assert.equal(url.searchParams.get('episode'),'3');
+    return {matches};
+  }});
+  const valid=await invoke([{...row,tmdbId:13},row]);
+  assert.equal(valid.results.length,1);assert.match(valid.results[0].title,/correct/);
+  for(const matches of [[row,row],[{...row,episodes:[wrong]}],[{...row,episodes:[exact,exact]}],[{...row,episodes:[{episode:3,sources:[media()]}]}],[{...row,tmdbId:13}]])
+    assert.equal((await invoke(matches)).results.length,0);
 });

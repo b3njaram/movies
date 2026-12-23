@@ -22,7 +22,9 @@ export function hasCatalogId(spec) {
 }
 export async function discoverHttp(api,spec,signal) {
   if(!hasCatalogId(spec))return {results:[],skipped:[],configured:0};
-  return api('/api/sources/http?'+sourceQuery(spec),{signal});
+  const params=sourceQuery(spec);
+  if(typeof window!=='undefined'&&window.streamHubDesktop?.version)params.set('desktop','1');
+  return api('/api/sources/http?'+params,{signal});
 }
 
 // Optional injection keeps the native and MSE paths testable without DOM or
@@ -64,4 +66,38 @@ export function attachHls(video,url,{onFatal=()=>{},quality='auto',language='en'
     engine.attachMedia(video);
   }).catch(fail);
   return ()=>{closed=true;engine?.destroy();};
+}
+
+// Distinguish source absence from discovery failure and an outdated backend.
+// Keep the result metadata separate from candidate objects and sensitive URLs.
+export function httpDiscoveryStatus(result,error=null){
+  if(error){
+    if([404,405].includes(error.status))return {code:'unsupported',count:0};
+    if([401,403].includes(error.status))return {code:'restricted',count:0};
+    return {code:'failed',count:0};
+  }
+  if(!result)return null;
+  const count=Array.isArray(result.results)?result.results.filter(s=>['http','web'].includes(s?.kind)).length:0;
+  const legacy=Boolean(globalThis.window?.streamHubDesktop?.version&&result.desktopApi!==1);
+  const configured=Number.isFinite(result.configured)?result.configured:null;
+  if(count)return {code:'found',count,legacy};
+  if(result.configuration==='restricted')return {code:'restricted',count,legacy};
+  if(result.configuration==='busy')return {code:'busy',count,legacy};
+  if(result.configuration==='invalid')return {code:'invalid',count,legacy};
+  if(configured===0||result.configuration==='unconfigured')return {code:'unconfigured',count,legacy};
+  if(result.skipped?.length)return {code:'failed',count,legacy};
+  return {code:'no-match',count,legacy};
+}
+export function httpStatusMessage(status){
+  if(!status)return '';
+  return {
+    unsupported:'This server does not support HTTP source discovery.',
+    restricted:'HTTP discovery is unavailable for the active profile.',
+    failed:'HTTP provider discovery failed. Check your server and provider connections.',
+    busy:'HTTP provider discovery is busy. Try again in a moment.',
+    invalid:'Optional provider configuration is invalid. Check server settings.',
+    unconfigured:'No enabled HTTP or web sources. Torrent fallback is being used.',
+    'no-match':'No configured HTTP or web provider returned a matching source for this title.',
+    found:'HTTP/web candidates found: {count}'
+  }[status.code]||'';
 }

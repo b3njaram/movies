@@ -32,6 +32,7 @@ services:
       - JWT_SECRET=${JWT_SECRET}
       - DB_PATH=/app/data/streamhub.db
       - TMDB_API_KEY=${TMDB_API_KEY:-}
+      - STREAMHUB_AUTO_WEB=${STREAMHUB_AUTO_WEB:-1}
     volumes:
       - ./data/app:/app/data   # accounts, profiles, watch history, My List
     depends_on:

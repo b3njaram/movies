@@ -9,8 +9,8 @@ const setup=(file=media,probe=info,sample=async()=> 'played')=>{
    signal:signal(),testSample:sample,createVideo:()=>({canPlayType:()=> 'probably'})};
 };
 test('real sample and supported audio are required for direct result',async()=>{
- const opts=setup();const result=await scanSource({link:'source'},{season:2,episode:3},opts);
- assert.equal(result.state,'direct');assert.deepEqual(opts.calls[0].options.body,{link:'source',season:2,episode:3,checkOnly:true});
+ const opts=setup();const result=await scanSource({link:'source'},{type:'tv',tmdbId:42,season:2,episode:3},opts);
+ assert.equal(result.state,'direct');assert.deepEqual(opts.calls[0].options.body,{link:'source',season:2,episode:3,contentKey:'tv:42:s2e3',checkOnly:true});
  const failed=setup(media,{...info,canFix:false},async()=> 'failed');
  assert.equal((await scanSource({link:'s'},{},failed)).state,'failed');
 });

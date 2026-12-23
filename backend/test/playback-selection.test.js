@@ -36,3 +36,19 @@ test('anime and explicit loose episode numbering never fall back to the wrong ep
   assert.equal(pickPlayableFile([f('mystery.mp4')],1,4),null);
   assert.equal(pickPlayableFile([f('Show.S01E01-E04.mkv')],1,1),null);
 });
+
+test('release and folder scope prevent part-7 episode-one collisions in full-series packs',async()=>{
+  const {episodeContext}=await import('../episode-match.js');
+  const f=(path,id,length=500000000)=>({path,id,length});
+  const context=episodeContext({title:'Adventure Series',seasons:[{number:1,name:'Early Adventure',episodeCount:26},{number:2,name:'Part 7: Distant Race',episodeCount:12}]},1,1);
+  const release='Adventure Series S01 to S07+OVAs (Part 01-07)';
+  const mixed=[f('Part 7/Episode 01.mkv',1,900000000),f('Season 7/S01E01.mkv',2,850000000),f('Season 1/01.mkv',3,400000000),f('Season 1/S01E01.mkv',4,300000000),f('Unknown/Episode 01.mkv',5,1000000000),f('Season 1/OVA 01.mkv',6,800000000)];
+  assert.equal(pickPlayableFile(mixed,1,1,release,context).id,4);
+  assert.equal(pickPlayableFile(mixed.filter(x=>x.id!==3&&x.id!==4),1,1,release,context),null);
+  assert.equal(pickPlayableFile([f('Season 1/01.mkv',1)],1,1,release,context).id,1);
+  assert.equal(pickPlayableFile([f('Part 7/S01E01.mkv',1)],1,1,'Adventure Series S01E01',context),null);
+  assert.equal(pickPlayableFile([f('S01E01.mkv',1)],1,1,'Adventure Series Part 7 Episode 01',context),null);
+  assert.equal(pickPlayableFile([f('Episode 01.mkv',1)],1,1,release),null);
+  assert.equal(pickPlayableFile([f('Season 2/Show.S01E01.mkv',1)],1,1),null);
+  assert.equal(pickPlayableFile([f('OVA/Show.S01E01.mkv',1)],1,1),null);
+});

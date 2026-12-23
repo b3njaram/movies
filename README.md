@@ -1,5 +1,48 @@
 # StreamHub
 
+Unified original StreamHub server, web app and Electron desktop client. The hybrid playback functionality is integrated into the original repository without changing existing production services or data paths.
+
+## Run the desktop app
+
+Requires Node.js 22+ and a compatible StreamHub server.
+
+```bash
+npm ci
+npm run build:ui
+npm start
+```
+
+On first launch select your existing StreamHub server, e.g. `https://movies.jobbisoft.com.mx`. To change an existing desktop connection, use StreamHub → Change server. Existing server installs keep the same compose project, container names, ports, data mounts and .env. New installs use the normal server setup below. The default web port is **3111**, Prowlarr port **9696**. Back up existing server data before the upgrade and rebuild backend and frontend together. The previous independent desktop server's database is not automatically merged into production.
+
+## Hybrid playback
+
+**v0.1.6 — persistent torrent exclusions.** Choose Exclude source in Sources or raw indexer results to hide a release from future automatic scans and playback attempts for the current profile. Restore sources in the Excluded torrents list. No downloaded media or indexer configuration is deleted.
+
+**v0.1.5 — automatic background discovery.** Built-in coordinate-based web players are discovered by default, even on a server with no provider configuration file. The Admin provider form and per-title setup are removed. Native HTTP media from configured licensed catalogs still comes first; the server can also match search-style catalog results using exact canonical series and episode coordinates. Automatic external attempts have a shorter startup budget before torrent fallback. The original HiAnime service is discontinued; no watch links are guessed and no replacement domain is automatically selected. This does not verify live upstream availability or grant access to third-party content.
+
+**v0.1.3 — TV resume no longer bypasses source ranking.** Freshly ranked episode candidates precede the remembered torrent; the previous position is preserved and the old torrent is a validated last resort. The capabilities endpoint reports the backend release for deployment checks.
+
+**v0.1.2 — episode-safe automatic discovery.** The source matcher checks release names, every containing folder and the selected filename against the catalog season and episode. It rejects contradictory part/arc names, ambiguous local episode numbers and unsupported absolute numbering. Exact episode matches outrank collections even with more seeds. A saved episode with detectable conflicting evidence is skipped without deleting it. A direct-media catalog can resolve all its titles automatically. Web players lacking verified episode identity cannot win automatic TV fallback. Metadata and provider claims are evidence, not a guarantee against mislabeled video.
+
+1. Existing saved server media.
+2. Authorized native HTTP/HLS/MP4/WebM adapters.
+3. Built-in external web players in isolated views, with bounded fallback.
+4. Existing TorrServer/indexer playback.
+
+Nine coordinate-based browser routes are registered for discovery; KinoHub is movie-only, some require metadata identifiers, and web players without verified episode identity stay manual-only for TV. Provider websites are not native HLS APIs. Licensed native media can be configured by the server operator in the optional existing JSON catalog file, without an Admin form or per-title setup. Set `STREAMHUB_AUTO_WEB=0` to opt out of built-in route discovery. See [desktop architecture](docs/desktop-architecture.md) and [hybrid streaming](docs/hybrid-streaming.md).
+
+```bash
+npm run test:desktop
+npm run dist
+```
+
+Installer builds target Linux (AppImage/deb), Windows (NSIS) and macOS (DMG). Packages are built per platform by the desktop CI workflow; code signing is not configured. This is an initial, independently developed desktop edition, not a verified production release. Third-party live playback is not certified by fixture tests.
+
+---
+
+## StreamHub server and web-client documentation
+
+
 **Phase 9:** Resumable OPFS offline downloads, pause/resume, on-device storage budget controls, and an admin-only read-only media audit. See [Phase 9 guide](docs/phase9.md).
 
 **Phase 8:** Download videos for device-local offline PWA playback, cast saved MP4/WebM via temporary receiver URLs, opt-in web push, subtitle sync and font controls, and Chromium offline E2E tests. See [Phase 8 guide](docs/phase8.md). The PWA offline page works independently of server login but requires device-local storage and a one-time online install.

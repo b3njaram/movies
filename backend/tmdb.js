@@ -437,3 +437,19 @@ export async function lookupProviderImdb({type,tmdbId}) {
     return /^tt\d{5,12}$/.test(data.imdb_id||'')?data.imdb_id:null;
   });
 }
+
+// Metadata only: resolve a movie's unique Kinopoisk identifier through
+// Wikidata. Never choose an ambiguous mapping or a mismatched series.
+export async function lookupProviderKinopoisk({type,tmdbId}) {
+  if(type!=='movie'||!Number.isSafeInteger(tmdbId)||tmdbId<1)return null;
+  return cached(`kinopoisk:movie:${tmdbId}`,7*86400,async()=>{
+    const u=new URL('https://query.wikidata.org/sparql');
+    u.searchParams.set('query',`SELECT DISTINCT ?kp WHERE { ?item wdt:P4947 "${tmdbId}"; wdt:P2603 ?kp. } LIMIT 2`);
+    u.searchParams.set('format','json');
+    const r=await fetch(u,{signal:AbortSignal.timeout(2800),redirect:'error',headers:{Accept:'application/sparql-results+json','User-Agent':'StreamHub Desktop/0.1.0 (metadata lookup)'}});
+    if(!r.ok)return null;
+    const rows=(await r.json()).results?.bindings;
+    const ids=[...new Set((Array.isArray(rows)?rows:[]).map(x=>x.kp?.value).filter(x=>/^[1-9]\d{0,11}$/.test(x||'')))];
+    return ids.length===1?ids[0]:null;
+  });
+}

@@ -15,7 +15,10 @@ git pull --ff-only
 # Prowlarr indexers / accounts had vanished). Compare what is mounted now with what compose will use.
 check_mount() {
   local container="$1" dest="$2" var="$3" current wanted
-  current="$($D inspect "$container" --format "{{range .Mounts}}{{if eq .Destination \"$dest\"}}{{.Source}}{{end}}{{end}}" 2>/dev/null || true)"
+  local cid
+  cid="$($D compose ps -q "$container" 2>/dev/null || true)"
+  [ -n "$cid" ] || return 0
+  current="$($D inspect "$cid" --format "{{range .Mounts}}{{if eq .Destination \"$dest\"}}{{.Source}}{{end}}{{end}}" 2>/dev/null || true)"
   wanted="$($D compose config 2>/dev/null | awk -v dest="$dest" '$1=="source:" {s=$2} $1=="target:" && $2==dest {print s; exit}')"
   if [ -n "$current" ] && [ -n "$wanted" ] && [ "$current" != "$wanted" ]; then
     echo
@@ -34,7 +37,7 @@ fi
 
 echo "==> Rebuilding and restarting"
 $D compose up -d --build
-$D image prune -f >/dev/null 2>&1 || true
+
 
 echo "==> Done"
 $D compose ps

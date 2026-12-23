@@ -1,0 +1,34 @@
+'use strict';
+const {app,BrowserWindow,session,ipcMain,WebContentsView}=require('electron');
+const assert=require('node:assert/strict'),path=require('node:path'),http=require('node:http');
+const {createLoopback}=require('../loopback.cjs');
+app.enableSandbox();
+let relay,server;
+app.whenReady().then(async()=>{
+  server=http.createServer((req,res)=>{res.writeHead(401,{'content-type':'application/json'});res.end('{"error":"Not signed in.","code":"AUTH"}');});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  const root=path.resolve(__dirname,'../../frontend/dist'),token='desktop-test-secret';
+  relay=createLoopback({root,setupRoot:path.resolve(__dirname,'..'),token,port:0,target:'http://127.0.0.1:'+server.address().port});
+  const origin=await relay.start(),ses=session.fromPartition('desktop-smoke');
+  ipcMain.handle('sh:get-server',()=>null);
+  const w=new BrowserWindow({show:false,webPreferences:{session:ses,nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true,preload:path.resolve(__dirname,'../preload.cjs')}});
+  ses.webRequest.onBeforeSendHeaders({urls:['http://127.0.0.1:*/*']},(d,cb)=>{
+    const headers={...d.requestHeaders};if(d.webContentsId===w.webContents.id&&new URL(d.url).origin===origin)headers['X-SH-Desktop-Session']=token;
+    cb({requestHeaders:headers});
+  });
+  await w.loadURL(origin+'/_desktop/setup');
+  assert.equal(await w.webContents.executeJavaScript("document.querySelector('h2').textContent"),'Connect to your server');
+  assert.equal(await w.webContents.executeJavaScript('typeof window.streamHubDesktop.connect'), 'function');
+  assert.equal(await w.webContents.executeJavaScript('typeof require'), 'undefined');
+  assert.equal(await w.webContents.executeJavaScript("fetch('/api/auth/me').then(r=>r.status)"),401);
+  await w.loadURL(origin+'/');
+  await new Promise(r=>setTimeout(r,1200));
+  assert.ok(await w.webContents.executeJavaScript("document.querySelector('#root').children.length>0"));
+  const remote=new WebContentsView({webPreferences:{session:session.fromPartition('desktop-smoke-guest'),nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true}});
+  w.contentView.addChildView(remote);remote.setBounds({x:0,y:0,width:300,height:200});
+  await remote.webContents.loadURL('data:text/html,<h1>Isolated media fixture</h1>');
+  assert.equal(await remote.webContents.executeJavaScript('typeof require'),'undefined');
+  assert.equal(await remote.webContents.executeJavaScript('typeof window.streamHubDesktop'),'undefined');
+  w.contentView.removeChildView(remote);remote.webContents.close();w.destroy();
+  console.log('PASS Electron real renderer + sandboxed preload + private relay + React UI');
+}).then(async()=>{await relay?.close();server?.closeAllConnections();server?.close();app.exit(0);}).catch(async e=>{console.error(e);await relay?.close();server?.closeAllConnections();server?.close();app.exit(1);});

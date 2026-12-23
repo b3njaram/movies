@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {attachHls,discoverHttp,httpCandidates} from '../src/http-playback.js';
-import {rankSourcesForDevice} from '../src/compat.js';
+import {rankSourcesForDevice,torrentCandidates} from '../src/compat.js';
 import {decideStall} from '../src/stall-recovery.js';
 import {scanSource} from '../src/source-check.js';
 const key='movie:12';
@@ -68,4 +68,35 @@ test('HTTP candidate order explores different providers before their extra varia
   const rows=[{...direct(4),providerId:'a'},{...direct(3),providerId:'a'},{...direct(2),providerId:'b'}];
   assert.deepEqual(httpCandidates(rows,new Set(),rankSourcesForDevice,key).map(x=>x.link),['http:4','http:2','http:3']);
   assert.equal(httpCandidates(rows,new Set(['http:4']),rankSourcesForDevice,key)[0].link,'http:2');
+});
+
+test('HTTP diagnostics distinguish absent configuration, missing matches, timeout and legacy mode',async()=>{
+  const {httpDiscoveryStatus,httpStatusMessage}=await import('../src/http-playback.js');
+  assert.equal(httpDiscoveryStatus({configured:0,results:[]}).code,'unconfigured');
+  assert.equal(httpDiscoveryStatus({configured:2,results:[]}).code,'no-match');
+  assert.equal(httpDiscoveryStatus({configuration:'invalid',results:[]}).code,'invalid');
+  assert.equal(httpDiscoveryStatus({configuration:'busy',results:[]}).code,'busy');
+  assert.equal(httpDiscoveryStatus({configuration:'restricted',results:[]}).code,'restricted');
+  assert.equal(httpDiscoveryStatus(null,{status:404}).code,'unsupported');
+  assert.equal(httpDiscoveryStatus(null,{status:504}).code,'failed');
+  assert.equal(httpDiscoveryStatus({configured:2,results:[direct(1)]}).count,1);
+  assert.match(httpStatusMessage({code:'unconfigured'}),/No enabled HTTP or web sources/);
+});
+
+test('verified exact episode takes priority over a larger collection independent of seed count',()=>{
+ const rows=[{link:'collection',score:100000,seeders:1000,episodeMatchRank:1},{link:'season',score:900,episodeMatchRank:2},{link:'episode',score:1,episodeMatchRank:3}];
+ assert.deepEqual(rankSourcesForDevice(rows).map(s=>s.link),['episode','season','collection']);
+ assert.equal(rankSourcesForDevice([...rows,direct(1)]).at(0).kind,'http');
+});
+
+test('TV resume searches first and never bypasses episode rank with an old collection',()=>{
+  const pack={link:'old-pack',seeders:900,score:9000,episodeMatchRank:1};
+  const episode={link:'single',seeders:2,score:1,episodeMatchRank:3};
+  const ranked=rankSourcesForDevice([pack,episode]);
+  assert.deepEqual(torrentCandidates(ranked,{previous:pack.link}).map(x=>x.link),['single','old-pack']);
+  assert.deepEqual(torrentCandidates([episode],{previous:pack.link}).map(x=>x.link),['single','old-pack']);
+  assert.deepEqual(torrentCandidates([episode],{previous:pack.link,failed:new Set([pack.link])}).map(x=>x.link),['single']);
+  assert.deepEqual(torrentCandidates([episode],{previous:pack.link,limit:1}).map(x=>x.link),['single']);
+  assert.deepEqual(torrentCandidates([],{previous:pack.link}).map(x=>x.link),['old-pack']);
+  assert.deepEqual(torrentCandidates([episode,episode,direct(1),{link:'dead',seeders:0}],{}).map(x=>x.link),['single']);
 });

@@ -42,10 +42,13 @@ import {
   getEpisodeName,
   searchTitles,
   getLocalizedTitle, getDiscover, getRecommendations, getTvAirStatus,
-  lookupProviderImdb,
+  lookupProviderImdb,lookupProviderKinopoisk,
 } from './tmdb.js';
-import { searchSources, lookupRef, bytesToSize, describeRelease } from './sources.js';
-import {pickPlayableFile} from './playback-selection.js';
+import { searchSources, lookupRef, bytesToSize, describeRelease, sourceKeyForLink } from './sources.js';
+import {validMagnet,trustedDownload,torrentHashKey} from './source-link.js';
+import {listSourceExclusions,excludedSourceKeys,sourceExcluded,excludeSource,restoreSource,validSourceKey} from './source-exclusions.js';
+import {pickPlayableFile,matchingPlayableFiles} from './playback-selection.js';
+import {episodeContext,unknownEpisodeContext,episodeScope,episodeEvidence,episodeMatch} from './episode-match.js';
 import {parseHttpTarget,createHttpDiscovery,createProviderSettings} from './http-sources.js';
 import {playerPresets} from './web-providers.js';
 import { listAccounts, createAccount, updateAccount, adminSummary } from './admin.js';
@@ -120,6 +123,11 @@ app.post('/api/auth/login', (req, res) => {
 app.post('/api/auth/logout', (req, res) => {
   clearSession(res);
   res.json({ ok: true });
+});
+
+app.get('/api/desktop/capabilities', (_req, res) => {
+  res.set('Cache-Control','no-store');
+  res.json({desktopApi:1,hybridDiscovery:true,release:"0.1.6"});
 });
 
 app.get('/api/auth/me', (req, res) => {
@@ -788,7 +796,7 @@ async function scanFollowedEpisodes(){
 // Sources (Prowlarr)
 // ---------------------------------------------------------------------------
 
-const discoverHttpSources=createHttpDiscovery({lookupImdb:lookupProviderImdb});
+const discoverHttpSources=createHttpDiscovery({lookupImdb:lookupProviderImdb,lookupKinopoisk:lookupProviderKinopoisk,automaticWeb:process.env.STREAMHUB_AUTO_WEB!=='0'});
 const httpProviderSettings=createProviderSettings();
 app.get('/api/admin/http-providers',requireAdmin,wrap(async(req,res)=>{
   res.set('Cache-Control','no-store');
@@ -802,7 +810,22 @@ app.get('/api/sources/http',withProfile,wrap(async(req,res)=>{
   const target=parseHttpTarget(req.query);
   await enforceTitleRating(req.profile,target.type,target.tmdbId);
   res.set('Cache-Control','no-store');
-  res.json(await discoverHttpSources(target,req.profile.lang==='es'?'es':'en',{adult:!req.profile.kids&&req.profile.maxAge>=18}));
+  const discovery=await discoverHttpSources(target,req.profile.lang==='es'?'es':'en',{adult:!req.profile.kids&&req.profile.maxAge>=18,desktop:req.query.desktop==='1'});
+  res.json({...discovery,desktopApi:1});
+}));
+
+app.get('/api/source-exclusions',withProfile,wrap(async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  res.json({items:listSourceExclusions(req.profile.id)});
+}));
+app.post('/api/source-exclusions',withProfile,wrap(async(req,res)=>{
+  const b=req.body||{},key=sourceKeyForLink(b.link)||b.exclusionKey;
+  if(!validSourceKey(key))throw httpError(400,'Invalid torrent source exclusion.');
+  const hashKey=torrentHashKey(b.hash)||null;
+  res.json({items:excludeSource(req.profile.id,key,b.title,hashKey)});
+}));
+app.delete('/api/source-exclusions/:key',withProfile,wrap(async(req,res)=>{
+  res.json({items:restoreSource(req.profile.id,req.params.key)});
 }));
 
 app.get('/api/sources', withProfile, wrap(async (req, res) => {
@@ -819,12 +842,14 @@ app.get('/api/sources', withProfile, wrap(async (req, res) => {
   }
   // Spanish releases carry the Spanish title, so look that up when the profile prefers Spanish.
   let altTitles = [];
-  let anime = false;
+  let anime = false, matchContext=null;
   const tmdbId = parseInt(req.query.tmdbId, 10);
+  if(type==='tv'&&tmdbId)matchContext=unknownEpisodeContext();
   if (type === 'tv' && tmdbId && tmdbEnabled()) {
     try {
       const detail = approvedTitle || await getTitle(type, tmdbId);
       anime = detail.genreIds?.includes(16) && detail.originalLanguage === 'ja';
+      matchContext=episodeContext(detail,Number(req.query.season),Number(req.query.episode))||matchContext;
       if (detail.originalTitle && detail.originalTitle !== title) altTitles.push(detail.originalTitle);
       if (anime) {
         const aliases = [...new Set(detail.alternativeTitles || [])].filter(a=>typeof a==='string'&&a.length<=160&&a!==title&&!altTitles.includes(a));
@@ -844,7 +869,8 @@ app.get('/api/sources', withProfile, wrap(async (req, res) => {
     prowlarrUrl: PROWLARR_URL,
     apiKey: PROWLARR_API_KEY,
     lang: req.profile.lang,
-    altTitles, anime,
+    excludedKeys:excludedSourceKeys(req.profile.id),
+    altTitles, anime, episodeContext:matchContext,
     type: validType(type),
     title: approvedTitle?.title || (title ? String(title) : undefined),
     year: year ? String(year) : undefined,
@@ -895,19 +921,15 @@ async function resolveLink(input) {
     if (!url) throw httpError(410, 'That source expired. Please search again.');
     return fetchTorrentOrMagnet(url);
   }
-  if (/^magnet:/i.test(link)) return { kind: 'magnet', value: link };
+  if (validMagnet(link)) return { kind: 'magnet', value: link };
   if (/^[a-f0-9]{40}$/i.test(link)) return { kind: 'magnet', value: `magnet:?xt=urn:btih:${link}` };
   throw httpError(400, 'Unsupported source link.');
 }
 
 // Some indexers only give a .torrent URL (or a redirect to a magnet). Fetch it server-side.
 async function fetchTorrentOrMagnet(url) {
-  const base = new URL(PROWLARR_URL);
-  let current = new URL(url);
-  if (['localhost', '127.0.0.1'].includes(current.hostname)) {
-    current.protocol = base.protocol;
-    current.host = base.host;
-  }
+  let current = trustedDownload(url,PROWLARR_URL);
+  if(!current)throw httpError(400,'Unsupported indexer download link. Please refresh the search.');
 
   const overall = AbortSignal.timeout(15000); // bound indexer lookups before Cloudflare times out
   for (let hop = 0; hop < 4; hop++) {
@@ -921,8 +943,9 @@ async function fetchTorrentOrMagnet(url) {
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location') || '';
-      if (/^magnet:/i.test(location)) return { kind: 'magnet', value: location };
-      current = new URL(location, current);
+      if (validMagnet(location)) return { kind: 'magnet', value: location };
+      current = trustedDownload(new URL(location,current).href,PROWLARR_URL);
+      if(!current)throw httpError(502,'Indexer redirected outside its configured download endpoint.');
       continue;
     }
     if (!res.ok) throw httpError(502, `Indexer returned HTTP ${res.status} for this torrent.`);
@@ -968,12 +991,23 @@ async function waitForFiles(hash, tries = 12) {
   throw httpError(504, 'TorrServer did not receive this torrent\'s file list in time. The source may have no peers; trying a different release is recommended.');
 }
 
+async function matchContextForKey(key,season,episode){
+  if(typeof key!=='string'||!key.startsWith('tv:'))return null;
+  const match=/^tv:([1-9]\d*):s(0|[1-9]\d*)e([1-9]\d*)$/.exec(key);
+  if(!match||!Number.isSafeInteger(Number(match[1]))||Number(match[2])!==Number(season)||Number(match[3])!==Number(episode))
+    throw httpError(400,'Episode coordinates do not match the requested title.');
+  if(!tmdbEnabled())return unknownEpisodeContext();
+  try{return episodeContext(await getTitle('tv',Number(match[1])),Number(season),Number(episode))||unknownEpisodeContext();}catch{return unknownEpisodeContext();}
+}
 app.post('/api/stream', withProfile, wrap(async (req, res) => {
   const { link, season, episode, contentKey, checkOnly } = req.body || {};
   if (!link) throw httpError(400, 'Missing source link.');
+  if(sourceExcluded(req.profile.id,sourceKeyForLink(link)))throw httpError(409,'This torrent is excluded from your sources. Restore it to play again.','SOURCE_EXCLUDED');
   if (req.profile.maxAge < 18 && !isGrantedLink(req.user.id,req.profile.id,link)) {
     throw httpError(403,'This source was not approved for this restricted profile. Search the title first.');
   }
+
+  const matchContext=await matchContextForKey(contentKey,season,episode);
 
   // Share only concurrent metadata work for the identical link. Profile
   // authorization and episode/file selection still run for each request.
@@ -984,8 +1018,9 @@ app.post('/api/stream', withProfile, wrap(async (req, res) => {
     touch(hash);
     return {hash,info:resolved.file_stats?.length?resolved:await waitForFiles(hash)};
   });
+  if(sourceExcluded(req.profile.id,torrentHashKey(hash)))throw httpError(409,'This torrent is excluded from your sources. Restore it to play again.','SOURCE_EXCLUDED');
   touch(hash);
-  const file = pickPlayableFile(info.file_stats, season ?? null, episode ?? null, info.title || '');
+  const file = pickPlayableFile(info.file_stats, season ?? null, episode ?? null, info.title || '',matchContext);
   if (!file) throw httpError(422, 'No video file matched this episode. This torrent may contain only subtitles, samples, or another episode.');
   // Grant access only after finding a playable file for this approved title.
   if (checkOnly !== true) recordEvent('playback_started',req.profile.id);
@@ -996,6 +1031,7 @@ app.post('/api/stream', withProfile, wrap(async (req, res) => {
 
   res.json({
     hash,
+    exclusionKey:sourceKeyForLink(link)||torrentHashKey(hash),
     contentKey: contentKey || `raw:${hash}:${file.id}`,
     fileIndex: file.id,
     fileName: baseName,
@@ -1060,7 +1096,19 @@ app.get('/api/library/match',withProfile,wrap(async(req,res)=>{
   const key=safeAdvancedContentKey(req.query.contentKey);
   const rows=listReady({contentKey:key}).filter(row=>localFileStatus(row));
   const allowed=await allowedLibraryItems(req.profile,rows);
-  const job=allowed[0];
+  let job=null;
+  for(const candidate of allowed){
+    if(candidate.media_type==='tv'){
+      let ctx;try{ctx=await matchContextForKey(key,candidate.season,candidate.episode);}catch{continue;}
+      const name=candidate.file_name;
+      const scope=episodeScope(name,candidate.season,ctx);
+      const ev=episodeEvidence(name);
+      // Old library rows can carry a wrong assignment. Don't delete files;
+      // skip a known conflict so automatic playback can find another source.
+      if(!scope.ok||ev.kind==='ambiguous'||ev.kind==='episode'&&!episodeMatch(name,candidate.season,candidate.episode,{context:ctx}))continue;
+    }
+    job=candidate;break;
+  }
   res.json({item:job?{id:job.id,fileName:job.file_name}:null});
 }));
 app.post('/api/downloads/queue',withProfile,wrap(async(req,res)=>{
@@ -1082,6 +1130,11 @@ app.post('/api/downloads/queue',withProfile,wrap(async(req,res)=>{
   const info=await tsPost('/torrents',{action:'get',hash});
   const selected=(info.file_stats||[]).find(f=>Number(f.id)===index);
   if(!selected || !/\.(mp4|mkv|webm|avi|mov|ts|m4v)$/i.test(selected.path||selected.name||''))throw httpError(404,'Video file is no longer available.');
+  if(b.mediaType==='tv'){
+    const ctx=await matchContextForKey(key,season,episode);
+    if(!matchingPlayableFiles(info.file_stats,season,episode,info.title||'',ctx).some(f=>Number(f.id)===index))
+      throw httpError(422,'The selected file does not match this episode.');
+  }
   const name=downloadName(selected.path||selected.name);
   const length=Number(selected.length||0);
   if(!Number.isSafeInteger(length)||length<0||length>100*1024**3)throw httpError(400,'Invalid file length.');

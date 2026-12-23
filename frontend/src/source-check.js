@@ -1,3 +1,4 @@
+import {contentKeyOf} from './utils.js';
 import {attachHls,isHttpSource} from './http-playback.js';
 import {isWebSource} from './web-playback.js';
 // Keep background media checks sequential across all source pickers in this tab.
@@ -99,7 +100,7 @@ export async function scanSource(source,spec,{api,base='',signal,testSample=test
   }
   let data;
   try{
-    data=await boundedApi(api,'/api/stream',{method:'POST',body:{link:source.link,season:spec.season,episode:spec.episode,checkOnly:true}},signal,65000);
+    data=await boundedApi(api,'/api/stream',{method:'POST',body:{link:source.link,season:spec.season,episode:spec.episode,contentKey:contentKeyOf(spec),checkOnly:true}},signal,65000);
   }catch(e){return {state:'uncertain',reason:'Could not connect to source'};}
   if(signal.aborted)return {state:'uncertain'};
   let info=null;

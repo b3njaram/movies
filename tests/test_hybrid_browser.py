@@ -47,9 +47,9 @@ def run():
             executable=os.environ.get("CHROMIUM_EXECUTABLE")
             if executable:kwargs["executable_path"]=executable
             browser=p.chromium.launch(**kwargs)
-            def scenario(name,sources,saved=False,interrupt=False,web=False,chain=False):
+            def scenario(name,sources,saved=False,interrupt=False,web=False,chain=False,tv=False):
                 page=browser.new_page()
-                calls=[];errors=[]
+                calls=[];errors=[];stream_links=[]
                 page.on("pageerror",lambda e:errors.append(str(e)))
                 def mock(route):
                     path=urlparse(route.request.url).path
@@ -59,8 +59,12 @@ def run():
                     elif path=="/api/library/match":send({"item":{"id":1,"fileName":"movie.mp4"} if saved else None})
                     elif path=="/api/library/stream/1":route.fulfill(status=302,headers={"Location":media+"/movie.mp4"})
                     elif path=="/api/sources/http":send({"results":sources,"configured":1,"skipped":[]})
-                    elif path=="/api/sources":send({"results":[],"skipped":[],"lang":"en"})
-                    elif path=="/api/stream":send({"hash":"a"*40,"fileIndex":1,"fileName":"movie.mp4","contentKey":"movie:12","streamUrl":media+"/movie.mp4","release":{"audio":"AAC"}})
+                    elif path=="/api/sources":
+                        rows=[{"link":"magnet:?xt=urn:btih:"+"a"*40,"title":"Old collection","episodeMatchRank":1,"seeders":900,"score":9000},{"link":"magnet:?xt=urn:btih:"+"b"*40,"title":"Exact S01E01","episodeMatchRank":3,"seeders":2,"score":1}] if tv else []
+                        send({"results":rows,"skipped":[],"lang":"en"})
+                    elif path=="/api/stream":
+                        stream_links.append(route.request.post_data_json["link"])
+                        send({"hash":"a"*40,"fileIndex":1,"fileName":"movie.mp4","contentKey":"tv:12:s1e1" if tv else "movie:12","streamUrl":media+"/movie.mp4","release":{"audio":"AAC"}})
                     elif path=="/api/audiofix/probe":send({"canFix":False,"duration":30})
                     elif path=="/api/subtitles":send({"subtitles":[]})
                     elif path=="/api/skip-markers":send({"markers":{"introStart":None,"introEnd":None,"creditsStart":None}})
@@ -108,7 +112,7 @@ def run():
                                 failed_web.append(origin)
                                 route.fulfill(content_type="text/html",body=markup)
                             page.route(o+"/**",fail)
-                page.goto(base+"/test/hybrid-player.html")
+                page.goto(base+"/test/hybrid-player.html"+("?tv=1" if tv else ""))
                 web_position=None
                 if web:
                     iframe=page.locator(f"iframe[title='Mock web video player'][src^='{web_origin}']")
@@ -129,6 +133,9 @@ def run():
                 assert not errors, errors
                 if saved:
                     assert "/api/sources/http" not in calls and "/api/stream" not in calls,calls
+                elif tv:
+                    assert calls.index("/api/sources/http")<calls.index("/api/sources")<calls.index("/api/stream"),calls
+                    assert stream_links[0]=="magnet:?xt=urn:btih:"+"b"*40,stream_links
                 elif name=="fallback" or web:
                     assert calls.index("/api/sources/http")<calls.index("/api/stream"),calls
                     assert page.locator("video").evaluate("(v)=>v.currentSrc.endsWith('movie.mp4')")
@@ -153,6 +160,7 @@ def run():
             def source(n,url):
                 return {"id":"http:"+n,"link":"http:"+n,"kind":"http","format":"hls","contentKey":"movie:12","streamUrl":url,"title":n,"indexer":"Fixture","score":100}
             scenario("saved",[],saved=True)
+            scenario("tv-resume-ranks-exact-first",[],tv=True)
             scenario("HLS-first",[source("HLS",media+"/movie.m3u8")])
             scenario("fallback",[source("bad",media+"/missing.m3u8")])
             scenario("resume-on-switch",[source("HLS",media+"/movie.m3u8")],interrupt=True)

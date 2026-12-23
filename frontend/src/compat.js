@@ -47,11 +47,27 @@ export function rankSourcesForDevice(sources, { support = {}, quality = 'auto', 
       if (rank === target) bonus += 22;
     }
     return { ...src, deviceScore: (src.score || 0) + bonus, deviceWarning: (src.codec === 'HEVC' && !support.hevc) || (src.codec === 'AV1' && !support.av1) };
-  }).sort((a,b) => (b.kind==='http'?2:b.kind==='web'?1:0)-(a.kind==='http'?2:a.kind==='web'?1:0) || b.deviceScore - a.deviceScore || (b.seeders || 0) - (a.seeders || 0));
+  }).sort((a,b) => (b.kind==='http'?2:b.kind==='web'?1:0)-(a.kind==='http'?2:a.kind==='web'?1:0) || (b.episodeMatchRank||0)-(a.episodeMatchRank||0) || b.deviceScore - a.deviceScore || (b.seeders || 0) - (a.seeders || 0));
 }
 export function getRankedSources(sources, contentKey, video) {
   return rankSourcesForDevice(sources, {
     support: detectVideoSupport(video || (typeof document !== 'undefined' ? document.createElement('video') : null)),
     quality: getQualityPref(), remembered: storageGet(rememberKey(contentKey)),
   });
+}
+
+// A historical TV magnet is not proof that the file is the requested episode.
+// Rank freshly discovered candidates first, then allow the old magnet as a
+// last resort through the backend's current episode/file validation.
+export function torrentCandidates(ranked, {previous=null, failed=new Set(), limit=6, indexer}={}) {
+  const seen=new Set(), list=[];
+  for(const src of ranked||[]){
+    if(!src?.link||src.kind==='http'||src.kind==='web'||!(src.seeders>0)||failed.has(src.link)||seen.has(src.link))continue;
+    seen.add(src.link);
+    list.push({link:src.link,src});
+    if(list.length>=limit)return list;
+  }
+  if(previous&&!failed.has(previous)&&!seen.has(previous)&&list.length<limit)
+    list.push({link:previous,src:{indexer},saved:true});
+  return list;
 }

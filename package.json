@@ -1,0 +1,25 @@
+{
+  "name":"streamhub-electron",
+  "productName":"StreamHub Desktop",
+  "version":"0.1.6",
+  "private":true,
+  "description":"Independent Electron edition of StreamHub",
+  "main":"desktop/main.cjs",
+  "scripts":{
+    "build:ui":"npm --prefix frontend ci --no-audit --no-fund && npm --prefix frontend run build",
+    "start":"electron .",
+    "test:desktop":"node --test desktop/test/*.test.cjs",
+    "dist":"npm run build:ui && electron-builder",
+    "pack":"npm run build:ui && electron-builder --dir"
+  },
+  "devDependencies":{"electron":"45.8.2","electron-builder":"26.18.0"},
+  "build":{
+    "appId":"mx.jobbisoft.streamhub.desktop",
+    "productName":"StreamHub Desktop",
+    "directories":{"output":"release"},
+    "files":["desktop/**/*","!desktop/test/**","frontend/dist/**/*","frontend/src/web-playback.js","frontend/package.json","package.json"],
+    "linux":{"target":["AppImage","deb"],"category":"AudioVideo","icon":"frontend/public/icon-512.png"},
+    "win":{"target":["nsis"],"icon":"frontend/public/icon-512.png"},
+    "mac":{"target":["dmg"],"category":"public.app-category.entertainment","icon":"frontend/public/icon-512.png"}
+  }
+}

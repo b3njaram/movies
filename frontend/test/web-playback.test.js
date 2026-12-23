@@ -35,7 +35,7 @@ test('web candidates only use automatic adapters after native HTTP and before to
   const http={kind:'http',score:-100};
   assert.deepEqual(rankSourcesForDevice([peer,source,http]).map(x=>x.kind),['http','web','torrent']);
   assert.deepEqual(webCandidates([source,manual],new Set(),rankSourcesForDevice,source.contentKey).map(x=>x.link),[source.link]);
-  assert.equal(webCandidates([source],new Set([source.link,...Array.from({length:5},(_,i)=>'web:previous'+i)]),rankSourcesForDevice,source.contentKey).length,0);
+  assert.equal(webCandidates([source],new Set(Array.from({length:10},(_,i)=>'web:previous'+i)),rankSourcesForDevice,source.contentKey).length,0);
 });
 test('external URL is origin-pinned; resume sends only documented commands',()=>{
   assert.equal(webUrl({...source,streamUrl:'https://evil.example.com/a'}),null);

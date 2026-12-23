@@ -40,6 +40,7 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
       const {event,time,duration,unverifiedTitle=false}=decoded;
       if(event==='ready'){if(source.protocol==='devideosrc')postResume();return;}
       if(event==='error'){stop('External player reported a playback failure.');return;}
+      if(automatic&&spec.type==='tv'&&unverifiedTitle)return;
       if(event==='ended'){
         if(state.started&&state.duration>0&&!unverifiedTitle){state.closed=true;callbacks.current.onFinished(state.duration);}
         else if(state.started&&unverifiedTitle){state.closed=true;setMessage('Playback ended in the external player.');}

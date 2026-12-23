@@ -64,7 +64,7 @@ test('discovery resolves IMDb automatically, coalesces requests, and skips child
     const file=join(dir,'http-providers.json');
     await writeFile(file,JSON.stringify({providers:[],webProviders:[entry('devideosrc')]}));
     let calls=0;
-    const resolve=createHttpDiscovery({configPath:file,lookupImdb:async t=>{
+    const resolve=createHttpDiscovery({configPath:file,automaticWeb:false,lookupImdb:async t=>{
       calls++;assert.equal(t.contentKey,target.contentKey);return 'tt1234567';
     }});
     const [a,b,c]=await Promise.all([resolve(target,'en',{adult:true}),resolve(target,'en',{adult:true}),resolve(target,'en',{adult:false})]);
@@ -72,4 +72,68 @@ test('discovery resolves IMDb automatically, coalesces requests, and skips child
     const miss=await resolve({...target,episode:3,contentKey:'tv:42:s1e3'},'en',{adult:true});
     assert.equal(calls,1);assert.deepEqual(miss.results,[]);
   }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('desktop-specific candidates are returned only on desktop for exact authorized titles',()=>{
+  const movie=parseHttpTarget({type:'movie',tmdbId:42});
+  const config={webProviders:['aether','frembed','kinohub','hianime'].map(id=>({id,authorized:true,titles:[movie.contentKey],...(id==='hianime'?{watch:{[movie.contentKey]:'https://hianime.at/watch/example-42'}}:{}),...(id==='kinohub'?{kinopoisk:{[movie.contentKey]:'123'}}:{})}))};
+  assert.deepEqual(resolveWebProviders(config,movie,'en',true),[]);
+  const results=resolveWebProviders(config,movie,'en',true,null,{desktop:true});
+  assert.equal(results.length,4);assert.ok(results.every(r=>r.desktopOnly&&r.autoEligible));
+  assert.deepEqual(resolveWebProviders(config,movie,'en',false,null,{desktop:true}),[]);
+  assert.deepEqual(resolveWebProviders(config,target,'en',true,null,{desktop:true}),[]);
+});
+
+test('permission can be scoped once to an exact series or season without wildcard or per-episode entries',()=>{
+  const {contentKey}=target;
+  const config={webProviders:[{id:'vidrift',authorized:true,titles:['tv:42']},{id:'vidlove',authorized:true,titles:['tv:42:s1']}]};
+  validateWebProviders(config.webProviders);
+  assert.equal(resolveWebProviders(config,target,'en',true).length,2);
+  const next=parseHttpTarget({type:'tv',tmdbId:42,season:1,episode:9});
+  assert.equal(resolveWebProviders(config,next,'en',true).length,2);
+  const seasonTwo=parseHttpTarget({type:'tv',tmdbId:42,season:2,episode:1});
+  assert.equal(resolveWebProviders(config,seasonTwo,'en',true).length,1);
+  assert.equal(resolveWebProviders(config,parseHttpTarget({type:'tv',tmdbId:43,season:1,episode:2}),'en',true).length,0);
+  assert.equal(resolveWebProviders(config,target,'en',false).length,0);
+  assert.throws(()=>validateWebProviders([{id:'hianime',authorized:true,titles:['tv:42'],watch:{}}]));
+  assert.throws(()=>validateWebProviders([{id:'vidrift',authorized:true,titles:['tv:*']}]));
+  assert.ok(resolveWebProviders(config,target,'en',true).every(s=>s.contentKey===contentKey));
+});
+
+test('TV providers without episode identity events remain manual-only',()=>{
+  const config={webProviders:[{id:'frembed',authorized:true,titles:['tv:42']}]};
+  const [result]=resolveWebProviders(config,target,'en',true,null,{desktop:true});
+  assert.equal(result.contentKey,target.contentKey);
+  assert.equal(result.autoEligible,false);
+});
+
+test('explicit catalog scope discovers new titles without individual mappings and preserves profile restrictions',()=>{
+  const config={webProviders:[{id:'vidrift',authorized:true,catalogAuthorized:true,titles:[]},{id:'devideosrc',authorized:true,catalogAuthorized:true,titles:[]}]};
+  validateWebProviders(config.webProviders);
+  const other=parseHttpTarget({type:'tv',tmdbId:901,season:5,episode:3});
+  const movie=parseHttpTarget({type:'movie',tmdbId:990});
+  for(const t of [target,other,movie]){
+    const rows=resolveWebProviders(config,t,'en',true,'tt1234567');
+    assert.equal(rows.length,2);
+    assert.ok(rows.every(r=>r.contentKey===t.contentKey));
+    assert.equal(needsImdb(config,t,true),true);
+    assert.deepEqual(resolveWebProviders(config,t,'en',false,'tt1234567'),[]);
+  }
+  for(const entry of [
+    {id:'vidrift',authorized:false,catalogAuthorized:true,titles:[]},
+    {id:'vidrift',authorized:true,catalogAuthorized:'true',titles:[]},
+    {id:'vidrift',authorized:true,titles:[]},
+    {id:'hianime',authorized:true,catalogAuthorized:true,titles:[],watch:{}},
+    {id:'vidrift',authorized:true,titles:['*']},
+  ])assert.throws(()=>validateWebProviders([entry]));
+});
+
+test('default coordinate discovery is independent of legacy title scope; unavailable watch-only service is not generated',()=>{
+  const config={webProviders:[entry('vidrift')]};
+  const other=parseHttpTarget({type:'tv',tmdbId:123,season:7,episode:1});
+  const rows=resolveWebProviders(config,other,'en',true,'tt1234567',{automatic:true,desktop:true});
+  assert.equal(rows.length,8);
+  assert.ok(rows.every(r=>r.contentKey===other.contentKey&&r.providerId!=='hianime'));
+  assert.equal(rows.filter(x=>x.autoEligible).length,6);
+  assert.deepEqual(resolveWebProviders(config,other,'en',false,'tt1234567',{automatic:true,desktop:true}),[]);
 });

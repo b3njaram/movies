@@ -4,10 +4,12 @@ import { api } from './api';
 import { useApp } from './context';
 import Card from './Card';
 import { SourceRow, SkippedNote } from './SourcePicker';
+import {useTorrentExclusions,isExcluded,ExcludedSources} from './source-exclusions';
 
 export default function SearchView({ query }) {
   const { t } = useLocale();
   const { profile, openTitle, playTitle, play, download } = useApp();
+  const exclusions=useTorrentExclusions(profile?.id);
   const [catalog, setCatalog] = useState({ loading: true, results: [], configured: true });
   const [raw, setRaw] = useState(null); // null = not requested yet
 
@@ -91,14 +93,15 @@ export default function SearchView({ query }) {
                     <Localized text={"Searching your indexers…"} /></div>
                 )}
                 {raw.error && <p className="px-3 py-4 text-sm text-[#e87c03]">{t(raw.error)}</p>}
-                {!raw.loading && !raw.error && raw.results.length === 0 && (
+                {!raw.loading && !raw.error && raw.results.filter(s=>!isExcluded(exclusions.items,s)).length === 0 && (
                   <p className="px-3 py-4 text-sm text-[#b3b3b3]"><Localized text={"Nothing found on your indexers."} /></p>
                 )}
                 <div className="thin-scroll max-h-[520px] overflow-y-auto">
-                  {raw.results.map((s) => (
-                    <SourceRow key={s.id} source={s} onPick={playRaw} onPickFix={playRawFixed} onDownload={(src) => download(src)} />
+                  {raw.results.filter(s=>!isExcluded(exclusions.items,s)).map((s) => (
+                    <SourceRow key={s.id} source={s} onPick={playRaw} onPickFix={playRawFixed} onDownload={(src) => download(src)} onExclude={exclusions.exclude} />
                   ))}
                 </div>
+                <ExcludedSources exclusions={exclusions} onRestore={searchRaw}/>
                 <SkippedNote skipped={raw.skipped} />
               </div>
             </>

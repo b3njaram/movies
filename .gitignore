@@ -8,3 +8,7 @@ docker-compose.override.yml
 node_modules/
 *.log
 .DS_Store
+
+release/
+frontend/dist/
+.test-tmp/

@@ -6,7 +6,8 @@ import https from 'node:https';
 import {resolve4} from 'node:dns';
 import {isIP} from 'node:net';
 import {createHash,randomUUID} from 'node:crypto';
-import {resolveWebProviders,validateWebProviders,playerPresets,needsImdb} from './web-providers.js';
+import {resolveWebProviders,validateWebProviders,playerPresets,needsImdb,needsKinopoisk,activeWebProviders} from './web-providers.js';
+import {matchCatalogSources} from './catalog-match.js';
 
 const LIMIT = 16, MAX_RESPONSE = 256 * 1024, DEADLINE = 3500;
 const namePattern = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -143,8 +144,12 @@ export async function resolveHttpSources(config,target,lang='en',{request=reques
       }
       const body=await request(url);
       if(body===null)return {results:local};
-      if(body?.contentKey!==target.contentKey||!Array.isArray(body.sources))throw new Error('Wrong title or response schema.');
-      const remote=normalize(provider,target,body.sources,lang);
+      // Search-style catalogs can supply their own series/episode matches;
+      // only one unambiguous canonical match may return native media.
+      const sources=Array.isArray(body?.matches)?(body.contentKey!==undefined&&body.contentKey!==target.contentKey?null:matchCatalogSources(body.matches,target)):
+        body?.contentKey===target.contentKey&&Array.isArray(body.sources)?body.sources:null;
+      if(sources===null)throw new Error('Wrong title or response schema.');
+      const remote=normalize(provider,target,sources,lang);
       const seen=new Set(local.map(x=>x.id));
       return {results:[...local,...remote.filter(x=>!seen.has(x.id))]};
     }catch{return {results:local,skipped:provider.name};}
@@ -219,7 +224,7 @@ export function createProviderSettings(configPath=PROVIDER_CONFIG_PATH){
   return {read,save};
 }
 
-export function createHttpDiscovery({configPath=PROVIDER_CONFIG_PATH,request=requestProvider,lookupImdb=async()=>null}={}) {
+export function createHttpDiscovery({configPath=PROVIDER_CONFIG_PATH,request=requestProvider,lookupImdb=async()=>null,lookupKinopoisk=async()=>null,automaticWeb=true}={}) {
   // A bounded single-flight map prevents repeat lookups during fallback and
   // manual source picking. Short-lived URLs are deliberately not cached.
   const pending=new Map(),cooldowns=new Map();
@@ -236,26 +241,36 @@ export function createHttpDiscovery({configPath=PROVIDER_CONFIG_PATH,request=req
       throw e;
     }
   };
-  return async (target,lang,{adult=false}={})=>{
-    const key=target.contentKey+':'+lang+':'+adult;
+  return async (target,lang,{adult=false,desktop=false}={})=>{
+    const key=target.contentKey+':'+lang+':'+adult+':'+desktop;
     if(pending.has(key))return pending.get(key);
-    if(pending.size>=12)return {results:[],skipped:['HTTP providers busy'],configured:0,lang};
+    if(pending.size>=12)return {results:[],skipped:['HTTP providers busy'],configured:0,lang,configuration:'busy'};
     const work=(async()=>{
-      let config;
+      let config={providers:[]},invalid=false;
       try{
         const stat=await fs.stat(configPath);
         if(stat.size>1024*1024)throw new Error('Provider configuration too large.');
-        config=JSON.parse(await fs.readFile(configPath,'utf8'));
+        const candidate=JSON.parse(await fs.readFile(configPath,'utf8'));
+        validateProviderConfig(candidate);
+        config=candidate;
       }catch(e){
-        if(e.code!=='ENOENT')console.warn('[HTTP sources] Invalid provider configuration.');
-        return {results:[],skipped:[],configured:0,lang};
+        if(e.code!=='ENOENT'){invalid=true;console.warn('[HTTP sources] Invalid custom provider configuration.');}
       }
-      const [direct,imdbId]=await Promise.all([
+      // Built-in routes must still be available on a fresh installation or
+      // when an unrelated optional custom catalog file is invalid.
+      if(invalid&&!automaticWeb)return {results:[],skipped:[],configured:0,lang,configuration:'invalid'};
+      const options={automatic:automaticWeb,desktop};
+      const [direct,imdbId,kinopoiskId]=await Promise.all([
         resolveHttpSources(config,target,lang,{request:boundedRequest,adult}),
-        needsImdb(config,target,adult)?Promise.resolve().then(()=>lookupImdb(target)).catch(()=>null):null
+        needsImdb(config,target,adult,options)?Promise.resolve().then(()=>lookupImdb(target)).catch(()=>null):null,
+        needsKinopoisk(config,target,adult,desktop,options)?Promise.resolve().then(()=>lookupKinopoisk(target)).catch(()=>null):null
       ]);
-      const web=resolveWebProviders(config,target,lang,adult,imdbId);
-      return {...direct,configured:direct.configured+(adult?(config.webProviders?.length||0):0),results:[...direct.results,...web]};
+      const web=resolveWebProviders(config,target,lang,adult,imdbId,{...options,kinopoiskId});
+      const configured=direct.configured+(adult?activeWebProviders(config,options).length:0);
+      return {...direct,configured,results:[...direct.results,...web],
+        skipped:[...direct.skipped,...(invalid?['Invalid optional provider configuration']:[])],
+        configuration:configured?'configured':invalid?'invalid':automaticWeb&&!adult?'restricted':'unconfigured'};
+
     })();
     pending.set(key,work);
     try{return await work;}finally{pending.delete(key);}
