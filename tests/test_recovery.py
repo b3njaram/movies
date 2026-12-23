@@ -56,19 +56,34 @@ class RestoreSemantics(unittest.TestCase):
             for k in ['app','prowlarr','torrserver']:paths[k].mkdir()
             (paths['app']/'library').mkdir();(paths['app']/'library'/'movie.mp4').write_bytes(b'original video')
             (paths['app']/'media').mkdir();(paths['app']/'media'/'own.mkv').write_bytes(b'own video')
+            (paths['app']/'compatible').mkdir();(paths['app']/'compatible'/'video.mp4').write_bytes(b'derived video')
+            (paths['app']/'previews').mkdir();(paths['app']/'previews'/'image.jpg').write_bytes(b'derived preview')
             (paths['app']/'streamhub.db').write_bytes(b'old db')
             paths['env'].write_text('PRIVATE_KEY=DO_NOT_CHANGE\n')
             archive=p/'recovery.tar.gz'
             with patch.object(recovery,'PROJECT',project),patch.object(recovery,'mounts',return_value=paths),\
                  patch.object(recovery,'check_running',return_value=None),patch.object(recovery,'command',return_value=''):
                 recovery.backup(archive,include_media=False)
+                with tarfile.open(archive,'r:gz') as t:
+                    self.assertFalse(any(n.startswith(('app/compatible', 'app/previews', 'app/library', 'app/media')) for n in t.getnames()))
                 (paths['app']/'streamhub.db').write_bytes(b'changed database')
                 (paths['app']/'media'/'own.mkv').write_bytes(b'newer existing video')
+                (paths['app']/'compatible'/'video.mp4').write_bytes(b'new cache')
                 paths['env'].write_text('NEW_KEY=STILL_LOCAL\n')
                 recovery.restore(archive,apply=True,confirm='RESTORE')
                 self.assertEqual((paths['app']/'streamhub.db').read_bytes(),b'old db')
                 self.assertEqual((paths['app']/'library'/'movie.mp4').read_bytes(),b'original video')
                 self.assertEqual((paths['app']/'media'/'own.mkv').read_bytes(),b'newer existing video')
+                self.assertEqual((paths['app']/'compatible'/'video.mp4').read_bytes(),b'new cache')
+                self.assertEqual((paths['app']/'previews'/'image.jpg').read_bytes(),b'derived preview')
                 self.assertEqual(paths['env'].read_text(),'NEW_KEY=STILL_LOCAL\n')
+                full=p/'full.tar.gz'
+                recovery.backup(full,include_media=True)
+                with tarfile.open(full,'r:gz') as t:
+                    self.assertIn('app/library/movie.mp4',t.getnames())
+                    self.assertIn('app/media/own.mkv',t.getnames())
+                    self.assertFalse(any(n.startswith(('app/compatible', 'app/previews')) for n in t.getnames()))
+                recovery.restore(full,apply=True,confirm='RESTORE')
+                self.assertEqual((paths['app']/'compatible'/'video.mp4').read_bytes(),b'new cache')
 
 if __name__=="__main__":unittest.main()

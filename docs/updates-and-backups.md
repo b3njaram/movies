@@ -26,7 +26,7 @@ sudo python3 scripts/recovery.py backup --output "$HOME/streamhub-backup-$(date 
 
 The backup tool reads **resolved Docker Compose bind mount sources** and checks the corresponding running containers. It briefly stops backend, Prowlarr and TorrServer to capture consistent settings, then starts them again. It saves the existing SQLite database, profiles/watch data, `.env`, Prowlarr configuration, and TorrServer settings. It does not edit any source files or `.env`.
 
-The default backup excludes the possibly huge `data/app/library/` (queued/downloaded videos) and `data/app/media/` (imported videos), while keeping their database metadata. To back up video bytes too, add **`--include-media`**. If you exclude video bytes, a restore deliberately preserves the existing on-disk videos. To recover videos after a disk failure, a **full media backup** or an independent copy is required.
+The default backup excludes the possibly huge `data/app/library/` (queued/downloaded videos) and `data/app/media/` (imported videos), while keeping their database metadata. To back up original video bytes too, add **`--include-media`**. Both modes exclude regenerable `data/app/compatible/` video copies and `data/app/previews/` thumbnails. Restore preserves existing omitted directories. To recover original videos after a disk failure, a **full media backup** or an independent copy is required.
 
 ```bash
 sudo python3 scripts/recovery.py backup --include-media --output "$HOME/streamhub-full-$(date +%Y%m%d-%H%M%S).tar.gz"

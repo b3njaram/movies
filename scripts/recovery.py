@@ -23,6 +23,17 @@ PROJECT = Path(__file__).resolve().parents[1]
 TARGETS = {'app': '/app/data', 'prowlarr': '/config', 'torrserver': '/opt/ts/config'}
 SERVICES = {'app': 'backend', 'prowlarr': 'prowlarr', 'torrserver': 'torrserver'}
 MAGIC = 'streamhub-recovery-v1'
+MEDIA_DIRS = ('library', 'media')
+CACHE_DIRS = ('compatible', 'previews')
+
+
+def omitted_app_dirs(manifest):
+    # Older archives omitted only the original video directories. Derived
+    # caches may legitimately be present in them, so preserve only absent dirs.
+    omitted = manifest.get('omitted_app_dirs', [] if manifest['include_media'] else list(MEDIA_DIRS))
+    if not isinstance(omitted, list) or any(d not in (*MEDIA_DIRS, *CACHE_DIRS) for d in omitted):
+        raise ValueError('Invalid omitted app directories')
+    return omitted
 
 
 def command(*args, capture=True):
@@ -80,9 +91,9 @@ def include_tar(tar, paths, include_media):
             raise RuntimeError(f'Required data source is missing: {root}')
         def filter_item(info):
             nonlocal file_count
-            if not include_media and name == 'app' and any(
+            if name == 'app' and any(
                 info.name == 'app/' + folder or info.name.startswith('app/' + folder + '/')
-                for folder in ('library', 'media')):
+                for folder in (*CACHE_DIRS, *(() if include_media else MEDIA_DIRS))):
                 return None
             if info.issym() or info.islnk() or info.isdev() or info.isfifo():
                 raise RuntimeError(f'Unsafe file type in backup: {info.name}')
@@ -113,6 +124,7 @@ def backup(dest, include_media=False):
                 'format': MAGIC,
                 'created': dt.datetime.now(dt.timezone.utc).isoformat(),
                 'include_media': bool(include_media),
+                'omitted_app_dirs': list(CACHE_DIRS) + ([] if include_media else list(MEDIA_DIRS)),
                 'mounts': {name: str(paths[name]) for name in SERVICES},
                 'files': count,
             }
@@ -131,6 +143,7 @@ def backup(dest, include_media=False):
     print(f'Backup verified: {dest} ({dest.stat().st_size:,} bytes)')
     if not include_media:
         print('Local video libraries (library/ and media/) excluded. Use --include-media for a full media backup.')
+    print('Regenerable compatibility videos and preview caches excluded; existing files remain on disk.')
     print('Copy this archive to a second disk or computer; on-server backups alone are not disaster recovery.')
 
 
@@ -156,6 +169,9 @@ def archive_members(archive):
         raise ValueError('This is not a StreamHub recovery archive')
     if not {'env', 'app', 'prowlarr', 'torrserver'}.issubset(seen):
         raise ValueError('Backup is missing required data')
+    for folder in omitted_app_dirs(manifest):
+        if any(n == 'app/' + folder or n.startswith('app/' + folder + '/') for n in seen):
+            raise ValueError(f'Unexpected {folder} in snapshot')
     return entries, manifest
 
 
@@ -174,6 +190,7 @@ def verify(file):
 
 def restore(file, apply=False, confirm='', restore_env=False):
     manifest = verify(file)
+    omitted = omitted_app_dirs(manifest)
     paths = mounts()
     check_running(paths)
     for name in SERVICES:
@@ -188,7 +205,7 @@ def restore(file, apply=False, confirm='', restore_env=False):
     if confirm != 'RESTORE':
         raise ValueError('Explicit --confirm RESTORE is required')
     # The snapshot of the old state is made outside the data mount BEFORE changing anything.
-    rollback = safe_output(PROJECT.parent / ('streamhub-pre-restore-' + dt.datetime.now().strftime('%Y%m%d-%H%M%S')))
+    rollback = safe_output(PROJECT.parent / ('streamhub-pre-restore-' + dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f')))
     rollback.mkdir(mode=0o700)
     command('docker', 'compose', 'stop', 'backend', 'prowlarr', 'torrserver', capture=False)
     replaced = []
@@ -217,18 +234,18 @@ def restore(file, apply=False, confirm='', restore_env=False):
                         shutil.move(str(target), str(previous))
                     replaced.append((target, previous))
                     shutil.move(str(src), str(target))
-                    if name == 'app' and not manifest['include_media']:
-                        # A database-only backup must never erase videos still on disk.
-                        for folder in ('library', 'media'):
+                    if name == 'app':
+                        # A metadata backup must never erase omitted files still on disk.
+                        for folder in omitted:
                             preserved = previous / folder
                             if preserved.exists():
                                 if (target / folder).exists():
-                                    raise RuntimeError(f'Unexpected {folder} in media-free snapshot')
+                                    raise RuntimeError(f'Unexpected {folder} in snapshot')
                                 shutil.move(str(preserved),str(target / folder))
     except Exception:
         for target, previous in reversed(replaced):
-            if target.name == 'app' and not manifest['include_media'] and target.is_dir() and previous.is_dir():
-                for folder in ('library','media'):
+            if target == paths['app'] and target.is_dir() and previous.is_dir():
+                for folder in omitted:
                     if (target / folder).exists():
                         shutil.move(str(target / folder),str(previous / folder))
             if target.is_dir():
