@@ -3,14 +3,15 @@
   "productName":"StreamHub Desktop",
   "version":"0.1.6",
   "private":true,
+  "author":{"name":"JobbiSoft","email":"80490806+b3njaram@users.noreply.github.com"},
   "description":"Independent Electron edition of StreamHub",
   "main":"desktop/main.cjs",
   "scripts":{
     "build:ui":"npm --prefix frontend ci --no-audit --no-fund && npm --prefix frontend run build",
     "start":"electron .",
     "test:desktop":"node --test desktop/test/*.test.cjs",
-    "dist":"npm run build:ui && electron-builder",
-    "pack":"npm run build:ui && electron-builder --dir"
+    "dist":"npm run build:ui && electron-builder --publish never",
+    "pack":"npm run build:ui && electron-builder --dir --publish never"
   },
   "devDependencies":{"electron":"45.8.2","electron-builder":"26.18.0"},
   "build":{

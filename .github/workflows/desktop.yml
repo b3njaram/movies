@@ -26,7 +26,7 @@ jobs:
       - name: Smoke test real Electron
         if: runner.os == 'Linux'
         run: xvfb-run -a ./node_modules/.bin/electron desktop/test/electron-smoke.cjs --no-sandbox
-      - run: npx electron-builder
+      - run: npx electron-builder --publish never
       - uses: actions/upload-artifact@v4
         with:
           name: StreamHub-Desktop-${{ runner.os }}
