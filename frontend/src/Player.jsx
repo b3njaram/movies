@@ -134,6 +134,7 @@ export default function Player({ spec, onClose, onNext }) {
   const [attempt, setAttempt] = useState(0);
   const [mediaReload, setMediaReload] = useState(0);
   const [forced, setForced] = useState(spec.source || null);
+  const [savePicker,setSavePicker]=useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   // log of the sources this viewing has tried and what happened to each
   const [attempts, setAttempts] = useState([]);
@@ -503,19 +504,22 @@ export default function Player({ spec, onClose, onNext }) {
           title:spec.title,subtitle:spec.episodeTitle||null,year:spec.year,poster:spec.poster,backdrop:spec.backdrop,
           magnet:null,sizeLabel:null,indexer:'Local library'};
         // Probe the actual saved file, not the advertised release name.
+        let savedProbe=null;
         try {
           const info=await api(`/api/audiofix/probe?libraryId=${encodeURIComponent(localId)}`);
           if(cancelled)return;
-          setFixInfo(info);setFixTrack(info.defaultTrack??0);
+          savedProbe=info;setFixInfo(info);setFixTrack(info.defaultTrack??0);
           if(info.duration)setDuration(info.duration);
           if(info.canFix && (fixExplicitRef.current || !['.mp4','.m4v','.mov'].includes(info.container) || info.needsFix)){
             repairTriedRef.current=true;
             setMessage('Preparing seekable MP4 for playback…');
             // Preparation is a separate request, never a long-lived media response.
             const endpoint=`/api/library/compatible/${encodeURIComponent(localId)}`;
-            const deadline=Date.now()+20*60*1000;
+            // Do not keep the viewer waiting for a full movie remux. The
+            // byte-range cache may finish later; stream repair works now.
+            const deadline=Date.now()+12000;
             while(!cancelled){
-              const result=await api(endpoint,{method:'POST',body:{}});
+              const result=await api(endpoint,{method:'POST',body:{},signal:AbortSignal.timeout?.(Math.max(1000,deadline-Date.now()))});
               if(cancelled)return;
               if(result.status==='ready'){data.streamUrl=`${BASE}${endpoint}`;break;}
               if(result.status==='failed')throw new Error(result.error||'MP4 preparation failed.');
@@ -524,7 +528,20 @@ export default function Player({ spec, onClose, onNext }) {
             }
             if(cancelled)return;
           }
-        }catch(e){if(cancelled)return;streamRef.current=data;setStream(data);setErrorText(e.message);setPhase('error');return;}
+        }catch(e){
+          if(cancelled)return;
+          if(e.code==='AUTH'){setErrorText(e.message);setPhase('error');return;}
+          if(savedProbe?.canFix){
+            // A full cache or failed preparation is not a bad source. Repair
+            // the original on demand, retaining the saved viewing position.
+            setFixTrack(savedProbe.defaultTrack??0);
+            setFixOffset(Math.floor(resumeAtRef.current));resumedRef.current=true;
+            setFixOn(true);
+          }else{
+            // A failed probe need not prevent ordinary direct playback.
+            repairTriedRef.current=false;
+          }
+        }
         streamRef.current=data;
         setStream(data);setSubtitleFiles([]);setPhase('ready');setMessage('Buffering saved video…');
         return;
@@ -1498,7 +1515,8 @@ export default function Player({ spec, onClose, onNext }) {
     return <div ref={wrapRef} className="sh-player fixed inset-0 z-[200] bg-black text-white">
       {React.createElement(window.streamHubDesktop?.version?NativeWebPlayer:EmbeddedWebPlayer,{key:stream.link,source:stream,spec,suspended:pickerOpen,
         resumeAt:resumeAtRef.current,automatic:Boolean(stream.autoEligible&&!forced),
-        onBack:finish,onSources:()=>setPickerOpen(v=>!v),
+        onBack:finish,onSources:()=>{setSavePicker(false);setPickerOpen(v=>!v);},
+        onSave:()=>{setSavePicker(true);setPickerOpen(true);},
         onTorrent:()=>switchExternal('Switched to torrent playback.',true),
         onFail:reason=>switchExternal(reason),
         onProgress:(pos,d,paused,verified)=>{
@@ -1512,7 +1530,7 @@ export default function Player({ spec, onClose, onNext }) {
         },
         onFinished:d=>{lastPos.current={t:d,d};reportNow();if(nextEp)onNext(nextEp);else onClose();}})}
       {pickerOpen&&<SourcesDrawer spec={spec} attempts={attempts} preloaded={searched} httpStatus={httpStatus}
-        suspended statusOf={statusOf} onExcluded={onExcluded} onClose={()=>setPickerOpen(false)}
+        suspended saveOnly={savePicker} statusOf={statusOf} onExcluded={onExcluded} onClose={()=>{setSavePicker(false);setPickerOpen(false);}}
         onPick={source=>selectExternalSource(source)}
         onPickFix={source=>selectExternalSource(source,true)}
         onDownload={source=>download(source,spec)} onDownloadCurrent={downloadCurrent}/>}
@@ -1745,9 +1763,10 @@ export default function Player({ spec, onClose, onNext }) {
             onChange={e=>{setConvertHeight(Number(e.target.value));if(convertRef.current)setConvertOffset(Math.floor(currentAbs()));}}>
             <option value={480}>480p</option><option value={720}>720p</option>
           </select></label>}
+        {phase==='ready' && isHttpSource(stream) && <button onClick={()=>{setSavePicker(true);setPickerOpen(true);}} className={topBtn}>{t('Save to server')}</button>}
         {phase==='ready' && stream?.hash && <button disabled={saveBusy} onClick={saveCurrentToServer} className={topBtn}
           title={t('Save this video in the server library')}>{t(saveBusy?'Saving…':'Save on server')}</button>}
-        <button onClick={() => setPickerOpen((v) => !v)} aria-pressed={pickerOpen} className={cx(topBtn, pickerOpen && 'bg-white/15')}>
+        <button onClick={() => {setSavePicker(false);setPickerOpen((v) => !v);}} aria-pressed={pickerOpen} className={cx(topBtn, pickerOpen && 'bg-white/15')}>
           <ListIcon size={20} /> <Localized text={"Sources"} />{playingAttempt && (
             <span className="hidden items-center gap-1 rounded bg-white/15 px-1.5 py-px text-[11px] font-bold sm:inline-flex">
               {[playingAttempt.quality, playingAttempt.lang].filter(Boolean).join(' · ')}
@@ -1994,14 +2013,14 @@ export default function Player({ spec, onClose, onNext }) {
 
       {/* sources: a side drawer, so the video keeps playing while it is open */}
       {pickerOpen && (
-        <SourcesDrawer
+        <SourcesDrawer saveOnly={savePicker}
           spec={spec}
           attempts={attempts}
           preloaded={searched} httpStatus={httpStatus}
           suspended={phase==='ready'}
           statusOf={statusOf}
           onExcluded={onExcluded}
-          onClose={() => setPickerOpen(false)}
+          onClose={() => {setSavePicker(false);setPickerOpen(false);}}
           onPick={(source) => {
             recoveryPositionRef.current=currentAbs();
             failedRef.current.delete(source.link);

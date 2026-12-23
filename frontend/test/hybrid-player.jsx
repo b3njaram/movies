@@ -6,5 +6,5 @@ import {LocaleProvider} from '../src/locale';
 import '../src/index.css';
 const tv=new URLSearchParams(location.search).has('tv');
 const spec={type:tv?'tv':'movie',tmdbId:12,title:'Hybrid playback fixture',magnet:'magnet:?xt=urn:btih:'+'a'.repeat(40),...(tv?{season:1,episode:1}:{})};
-const app={profile:{id:1,lang:'en',subLang:'off'},notify:()=>{},download:()=>{},setSubLang:()=>{}};
+const app={profile:{id:1,lang:'en',subLang:'off'},notify:()=>{},download:()=>{},saveToLibrary:async()=>{},setSubLang:()=>{}};
 createRoot(document.getElementById('root')).render(<LocaleProvider><AppContext.Provider value={app}><Player spec={spec} onClose={()=>{}} onNext={()=>{}}/></AppContext.Provider></LocaleProvider>);

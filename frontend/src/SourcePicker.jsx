@@ -193,7 +193,7 @@ export function SkippedNote({ skipped }) {
 
 // Lists releases found through Prowlarr for a movie / episode, best match for your language first.
 // `preloaded` lets the player hand over the search it already ran, so the list opens instantly.
-export default function SourcePicker({ spec, onPick, onPickFix, onDownload, statusOf, preloaded, inheritedHttpStatus, onExcluded, showLang = true, compact = false, suspended = false, className = '' }) {
+export default function SourcePicker({ spec, onPick, onPickFix, onDownload, statusOf, preloaded, inheritedHttpStatus, onExcluded, showLang = true, compact = false, suspended = false, saveOnly = false, className = '' }) {
   const { profile, saveToLibrary } = useApp();
   const onSave = saveToLibrary && spec.tmdbId && (spec.type === 'movie' || (spec.type === 'tv' && spec.season != null && spec.episode != null))
     ? (source) => saveToLibrary(source, spec) : null;
@@ -205,7 +205,7 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
   const [scanPaused, setScanPaused] = useState(false);
   const exclusions=useTorrentExclusions(profile?.id);
   const [refresh,setRefresh]=useState(0);
-  const usable = !refresh&&preloaded && preloaded.lang === lang ? preloaded : null;
+  const usable = !saveOnly&&!refresh&&preloaded && preloaded.lang === lang ? preloaded : null;
   const [state, setState] = useState(() =>
     usable ? { loading: false, results: usable.results, skipped: usable.skipped || [], error: '' } : { loading: true, results: [], skipped: [], error: '' }
   );
@@ -237,7 +237,7 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spec.type, spec.title, spec.year, spec.tmdbId, spec.season, spec.episode, lang, usable, refresh]);
 
-  const visibleResults=useMemo(()=>state.results.filter(s=>!isExcluded(exclusions.items,s)),[state.results,exclusions.items]);
+  const visibleResults=useMemo(()=>state.results.filter(s=>!isExcluded(exclusions.items,s)&&(!saveOnly||!isExternalSource(s))),[state.results,exclusions.items,saveOnly]);
   const exclude=async source=>{if(await exclusions.exclude(source))onExcluded?.(source);};
   useEffect(() => {
     setChecks({});
@@ -287,7 +287,7 @@ export default function SourcePicker({ spec, onPick, onPickFix, onDownload, stat
       )}
       {state.error && <p className="px-3 py-4 text-sm text-[#e87c03]">{t(state.error)}</p>}
       {!state.loading && !state.error && visibleResults.length === 0 && (
-        <p className="px-3 py-4 text-sm text-[#b3b3b3]">{t('No HTTP or torrent sources found for this title.')}</p>
+        <p className="px-3 py-4 text-sm text-[#b3b3b3]">{t(saveOnly?'No downloadable sources found for this title.':'No HTTP or torrent sources found for this title.')}</p>
       )}
       {!state.loading && visibleResults.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 text-xs text-white/60">

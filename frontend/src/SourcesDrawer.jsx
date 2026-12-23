@@ -57,8 +57,9 @@ function AttemptRow({ a, index, onDownload, onDownloadCurrent,onExclude,excluded
 }
 
 // A side panel, not a modal: the video keeps playing (and keeps its shortcuts) while it is open.
-export default function SourcesDrawer({ spec, attempts, preloaded, httpStatus, suspended, statusOf, onClose, onPick, onPickFix, onDownload, onDownloadCurrent, onExcluded }) {
+export default function SourcesDrawer({ spec, attempts, preloaded, httpStatus, suspended, saveOnly=false, statusOf, onClose, onPick, onPickFix, onDownload, onDownloadCurrent, onExcluded }) {
   const {profile}=useApp();
+  const {t}=useLocale();
   const exclusions=useTorrentExclusions(profile?.id);
   const exclude=async source=>{if(await exclusions.exclude(source))onExcluded?.(source);};
   const visibleAttempts=attempts.filter(a=>a.status==='playing'||!isExcluded(exclusions.items,a));
@@ -76,10 +77,11 @@ export default function SourcesDrawer({ spec, attempts, preloaded, httpStatus, s
       </div>
 
       <div className="thin-scroll flex-1 space-y-5 overflow-y-auto px-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
+        {saveOnly && <p role="status" className="rounded border border-white/20 p-3 text-sm text-white/80">{t('Choose a downloadable source to save this title. External players cannot be saved directly. Playback can continue while the server downloads.')}</p>}
         <LangToggle />
         <HttpSourceStatus status={httpStatus}/>
 
-        <section>
+        {!saveOnly&&<section>
           <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-white/50"><Localized text={"This viewing"} /></h4>
           {visibleAttempts.length === 0 ? (
             <p className="text-sm text-[#b3b3b3]"><Localized text={"Nothing has been tried yet."} /></p>
@@ -90,7 +92,7 @@ export default function SourcesDrawer({ spec, attempts, preloaded, httpStatus, s
               ))}
             </div>
           )}
-        </section>
+        </section>}
 
         {spec.type==='raw'&&<ExcludedSources exclusions={exclusions}/>}
         {spec.type !== 'raw' && (
@@ -101,6 +103,7 @@ export default function SourcesDrawer({ spec, attempts, preloaded, httpStatus, s
               preloaded={preloaded}
               inheritedHttpStatus={httpStatus}
               suspended={suspended}
+              saveOnly={saveOnly}
               statusOf={statusOf}
               showLang={false}
               compact

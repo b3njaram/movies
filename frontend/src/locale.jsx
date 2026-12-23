@@ -38,6 +38,8 @@ export const ES = {
   'Manual only':'Solo manual',
   'External web player':'Reproductor web externo',
   'Connecting to external web player…':'Conectando al reproductor web externo…',
+  'Choose a downloadable source to save this title. External players cannot be saved directly. Playback can continue while the server downloads.':'Elige una fuente descargable para guardar este título. No se pueden guardar reproductores externos directamente. Puedes seguir viendo mientras el servidor descarga.',
+  'No downloadable sources found for this title.':'No se encontraron fuentes descargables para este título.',
   'Use torrent instead':'Usar torrent',
   'Waiting for confirmed playback…':'Esperando confirmación de reproducción…',
   'Use the provider’s own controls; playback and resume may not be verified.':'Usa los controles del proveedor; es posible que no se puedan verificar la reproducción ni la reanudación.',

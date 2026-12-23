@@ -4,7 +4,7 @@ import {decodeWebMessage,resumeMessage,webUrl,externalStartupMs} from './web-pla
 
 // The embedded provider retains its own UI and media stack. StreamHub
 // observes only its documented, source-validated postMessage events.
-export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFail,onFinished,onBack,onSources,onTorrent,automatic}){
+export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFail,onFinished,onBack,onSources,onTorrent,onSave,automatic}){
   const {t}=useLocale();
   const frame=useRef(null);
   const callbacks=useRef(null);
@@ -16,7 +16,7 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
   useEffect(()=>{
     setStarted(false);setMessage('');
     if(!origin){callbacks.current.onFail('Invalid web player.');return;}
-    const state={lastAdvance:Date.now(),lastPosition:null,duration:0,started:false,paused:false,closed:false,resumeSent:false,resuming:resumeAt>0&&source.protocol!=='none'};
+    const state={lastAdvance:Date.now(),navigationAt:0,loads:0,lastPosition:null,duration:0,started:false,paused:false,closed:false,resumeSent:false,resuming:resumeAt>0&&source.protocol!=='none'};
     tracker.current=state;
     const stop=reason=>{
       if(state.closed)return;
@@ -32,7 +32,16 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
     };
     // VidRift accepts a queued seek at frame load; Vidlove needs its first
     // playback event. VidSrc and VidNest accept their documented URL offset.
-    state.onLoad=()=>{if(source.protocol==='vidrift')postResume();};
+    state.onLoad=()=>{
+      state.loads++;
+      // Cross-origin iframe load also fires for browser-generated DNS and
+      // network error pages. Never treat load as confirmation of playback.
+      if(state.loads>1&&state.started){
+        state.navigationAt=Date.now();
+        state.paused=false;
+      }
+      if(source.protocol==='vidrift')postResume();
+    };
     const receive=e=>{
       if(state.closed)return;
       const decoded=decodeWebMessage(e,frame.current?.contentWindow,source,spec);
@@ -60,7 +69,7 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
       }
       if(event==='progress'){
         if(state.lastPosition!==null&&time>state.lastPosition+.15){
-          state.lastAdvance=Date.now();
+          state.lastAdvance=Date.now();state.navigationAt=0;
           if(!state.started){state.started=true;setStarted(true);}
         }
         state.lastPosition=time;
@@ -70,10 +79,12 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
       }
     };
     const timer=setInterval(()=>{
-      if(state.closed||(state.started&&state.paused))return;
-      if(document.hidden){state.lastAdvance=Date.now();return;}
+      if(state.closed)return;
+      if(document.hidden){state.lastAdvance=Date.now();if(state.navigationAt)state.navigationAt=Date.now();return;}
+      if(state.navigationAt&&Date.now()-state.navigationAt>8000){stop('External player reloaded without playback. Trying another source.');return;}
+      if(state.started&&state.paused)return;
       const elapsed=Date.now()-state.lastAdvance;
-      if(automatic&&elapsed>(state.started?22000:externalStartupMs(source)))stop('External player did not advance. Trying another source.');
+      if((automatic||source.autoEligible)&&elapsed>(state.started?15000:externalStartupMs(source)))stop('External player did not advance. Trying another source.');
       else if(!automatic&&!state.started&&elapsed>24000)setMessage('Playback has not been verified. Use the player controls or switch sources.');
     },1000);
     window.addEventListener('message',receive);
@@ -84,6 +95,7 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
       <button className="rounded border border-white/30 px-3 py-2" onClick={onBack}>{t('Go back')}</button>
       <div className="min-w-0 flex-1"><p className="truncate font-semibold">{spec.title}</p><p className="text-xs text-white/60">{source.title} · {t('External web player')}</p></div>
       <button className="rounded border border-white/30 px-3 py-2" onClick={onSources}>{t('Sources')}</button>
+      <button className="rounded border border-white/30 px-3 py-2" onClick={onSave}>{t('Save to server')}</button>
       <button className="rounded bg-white px-3 py-2 font-semibold text-black" onClick={onTorrent}>{t('Use torrent instead')}</button>
     </header>
     <div className="relative min-h-0 flex-1">
@@ -92,7 +104,7 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
         sandbox="allow-scripts allow-same-origin"
         allow="autoplay; fullscreen; picture-in-picture" allowFullScreen
         referrerPolicy="strict-origin-when-cross-origin"
-        onLoad={()=>tracker.current?.onLoad?.()}/>}
+        onLoad={()=>tracker.current?.onLoad?.()} onError={()=>callbacks.current.onFail('External player could not load. Trying another source.')}/>}
     </div>
     <p className="px-3 py-1 text-center text-xs text-white/60" role="status">
       {t(message||(!started?(automatic?(source.requiresGesture?'Press play if the provider requires it. StreamHub will switch if playback does not start.':'Waiting for confirmed playback…'):'Use the provider’s own controls; playback and resume may not be verified.'):'External playback is controlled by the provider.'))}

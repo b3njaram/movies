@@ -47,7 +47,8 @@ def run():
             executable=os.environ.get("CHROMIUM_EXECUTABLE")
             if executable:kwargs["executable_path"]=executable
             browser=p.chromium.launch(**kwargs)
-            def scenario(name,sources,saved=False,interrupt=False,web=False,chain=False,tv=False):
+            def scenario(name,sources,saved=False,interrupt=False,web=False,chain=False,tv=False,cache_failure=False):
+                if os.environ.get("HYBRID_SCENARIO") and name!=os.environ["HYBRID_SCENARIO"]:return
                 page=browser.new_page()
                 calls=[];errors=[];stream_links=[]
                 page.on("pageerror",lambda e:errors.append(str(e)))
@@ -60,12 +61,15 @@ def run():
                     elif path=="/api/library/stream/1":route.fulfill(status=302,headers={"Location":media+"/movie.mp4"})
                     elif path=="/api/sources/http":send({"results":sources,"configured":1,"skipped":[]})
                     elif path=="/api/sources":
-                        rows=[{"link":"magnet:?xt=urn:btih:"+"a"*40,"title":"Old collection","episodeMatchRank":1,"seeders":900,"score":9000},{"link":"magnet:?xt=urn:btih:"+"b"*40,"title":"Exact S01E01","episodeMatchRank":3,"seeders":2,"score":1}] if tv else []
+                        rows=[{"link":"magnet:?xt=urn:btih:"+"a"*40,"title":"Old collection","episodeMatchRank":1,"seeders":900,"score":9000},{"link":"magnet:?xt=urn:btih:"+"b"*40,"title":"Exact S01E01","episodeMatchRank":3,"seeders":2,"score":1}] if tv or name=="web-save-and-reload" else []
                         send({"results":rows,"skipped":[],"lang":"en"})
                     elif path=="/api/stream":
                         stream_links.append(route.request.post_data_json["link"])
                         send({"hash":"a"*40,"fileIndex":1,"fileName":"movie.mp4","contentKey":"tv:12:s1e1" if tv else "movie:12","streamUrl":media+"/movie.mp4","release":{"audio":"AAC"}})
-                    elif path=="/api/audiofix/probe":send({"canFix":False,"duration":30})
+                    elif path=="/api/downloads/queue":send({"duplicate":False})
+                    elif path=="/api/audiofix/probe":send({"canFix":cache_failure,"container":".mkv" if cache_failure else ".mp4","duration":30,"defaultTrack":0})
+                    elif path=="/api/library/compatible/1":send({"status":"failed","error":"Cache full"})
+                    elif path=="/api/audiofix/stream":route.fulfill(status=302,headers={"Location":media+"/movie.mp4"})
                     elif path=="/api/subtitles":send({"subtitles":[]})
                     elif path=="/api/skip-markers":send({"markers":{"introStart":None,"introEnd":None,"creditsStart":None}})
                     else:send({})
@@ -99,6 +103,8 @@ def run():
                     setInterval(()=>{if(active)send()},450);
                     </script>""".replace("PROTOCOL",repr(provider))
                     page.route(web_origin+"/**",lambda route:route.fulfill(content_type="text/html",body=body))
+                    if name=="web-save-and-reload":
+                        page.route(web_origin+"/broken",lambda route:route.abort("namenotresolved"))
                     failed_web=[]
                     if chain:
                         for item in sources[:-1]:
@@ -124,7 +130,17 @@ def run():
                     frame=next(f for f in page.frames if f.url.startswith(web_origin+"/"))
                     web_position=frame.evaluate("pos")
                     assert web_position>=4,web_position
-                    if name=="web-error-fallback":
+                    if name=="web-save-and-reload":
+                        page.get_by_role("button",name="Save to server",exact=True).click()
+                        page.get_by_text("Choose a downloadable source to save this title.",exact=False).wait_for()
+                        page.get_by_role("complementary",name="Sources").get_by_role("button",name="Save to server",exact=True).first.wait_for(timeout=15000)
+                        assert page.get_by_text("Exact S01E01",exact=True).count()==1
+                        assert "/api/stream" not in calls
+                        page.get_by_role("button",name="Close sources").click()
+                        # A provider reload can replace a previously playing,
+                        # paused frame with a browser DNS error.
+                        frame.evaluate("active=false; parent.postMessage({type:'vidrift:paused',tmdbId:12,mediaType:'movie',currentTime:pos,duration:30},'*'); location.href='/broken'")
+                    elif name=="web-error-fallback":
                         frame.evaluate("active=false;parent.postMessage({type:'vidrift:wont-play',tmdbId:12,mediaType:'movie'},'*')")
                     else:
                         page.get_by_role("button",name="Use torrent instead").click()
@@ -133,6 +149,7 @@ def run():
                 assert not errors, errors
                 if saved:
                     assert "/api/sources/http" not in calls and "/api/stream" not in calls,calls
+                    if cache_failure:assert "/api/library/compatible/1" in calls and "/api/audiofix/stream" in calls,calls
                 elif tv:
                     assert calls.index("/api/sources/http")<calls.index("/api/sources")<calls.index("/api/stream"),calls
                     assert stream_links[0]=="magnet:?xt=urn:btih:"+"b"*40,stream_links
@@ -160,6 +177,7 @@ def run():
             def source(n,url):
                 return {"id":"http:"+n,"link":"http:"+n,"kind":"http","format":"hls","contentKey":"movie:12","streamUrl":url,"title":n,"indexer":"Fixture","score":100}
             scenario("saved",[],saved=True)
+            scenario("saved-cache-failure",[],saved=True,cache_failure=True)
             scenario("tv-resume-ranks-exact-first",[],tv=True)
             scenario("HLS-first",[source("HLS",media+"/movie.m3u8")])
             scenario("fallback",[source("bad",media+"/missing.m3u8")])
@@ -168,6 +186,7 @@ def run():
                      "id":"web:vidrift:movie:12","link":"web:vidrift:movie:12","streamUrl":"https://embed.vidrift.net/embed/movie/12",
                      "contentKey":"movie:12","title":"Mock web","indexer":"Mock web","score":100}
             scenario("web-error-fallback",[mockweb],web=True)
+            scenario("web-save-and-reload",[mockweb],web=True)
             scenario("web-manual-fallback",[mockweb],web=True)
             for provider,origin in [
                 ("vidlove","https://player.vidlove.cc"),("vidsrc","https://vidsrc.sh"),

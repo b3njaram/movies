@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import {createSingleFlight} from './single-flight.js';
 import {streamFfmpeg} from './ffmpeg-stream.js';
-import {compatibleFile,prepareCompatible,removeCompatible} from './saved-mp4.js';
+import {compatibleFile,prepareCompatible,removeCompatible,leaseCompatible} from './saved-mp4.js';
 import {castSecret,signCastToken,verifyCastToken,castSupportedPath} from './cast-token.js';
 import {db} from './db.js';
 import {getPushPublicKey,savePushSubscription,deletePushSubscription,startPushDelivery} from './push.js';
@@ -1211,7 +1211,8 @@ app.get('/api/library/compatible/:id',withActiveProfile,wrap(async(req,res)=>{
   const file=source&&compatibleFile(job.id,source);
   if(!file)throw httpError(404,'Compatible video is not ready.');
   res.setHeader('Cache-Control','private, no-store');
-  res.type('video/mp4');res.sendFile(file,{acceptRanges:true});
+  res.type('video/mp4');const release=leaseCompatible(file,res);
+  try{res.sendFile(file,{acceptRanges:true});}catch(error){release();throw error;}
 }));
 app.get('/api/video/convert',withActiveProfile,wrap(async(req,res)=>{
   const opts=convertOptions(req.query);
