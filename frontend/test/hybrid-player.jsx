@@ -4,6 +4,8 @@ import Player from '../src/Player';
 import {AppContext} from '../src/context';
 import {LocaleProvider} from '../src/locale';
 import '../src/index.css';
+import {setProfileId} from '../src/api';
+setProfileId(1);
 const tv=new URLSearchParams(location.search).has('tv');
 const spec={type:tv?'tv':'movie',tmdbId:12,title:'Hybrid playback fixture',magnet:'magnet:?xt=urn:btih:'+'a'.repeat(40),...(tv?{season:1,episode:1}:{})};
 const app={profile:{id:1,lang:'en',subLang:'off'},notify:()=>{},download:()=>{},saveToLibrary:async()=>{},setSubLang:()=>{}};

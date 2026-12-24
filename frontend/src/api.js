@@ -57,7 +57,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(path, { method = 'GET', body, signal } = {}) {
+export async function api(path, { method = 'GET', body, signal, keepalive, cache } = {}) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (profileId) headers['X-Profile-Id'] = profileId;
@@ -70,6 +70,8 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
       credentials: 'include',
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal,
+      keepalive,
+      cache,
     });
   } catch (e) {
     if (e.name === 'AbortError') throw e;

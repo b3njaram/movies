@@ -107,6 +107,8 @@ for (const ddl of [
   "ALTER TABLE profiles ADD COLUMN pin_hash TEXT",
   "ALTER TABLE profiles ADD COLUMN pin_version INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE profiles ADD COLUMN max_age INTEGER",
+  "ALTER TABLE progress ADD COLUMN progress_client TEXT",
+  "ALTER TABLE progress ADD COLUMN progress_sequence INTEGER",
 
 ]) {
   try { db.exec(ddl); } catch (e) {
@@ -243,7 +245,10 @@ function isCompleted(position, duration) {
 }
 
 export function upsertProgress(p) {
+  const sequenced=typeof p.progressClient==='string'&&/^[a-zA-Z0-9_-]{8,80}$/.test(p.progressClient)&&Number.isSafeInteger(p.progressSequence)&&p.progressSequence>0;
   const row = {
+    progressClient:sequenced?p.progressClient:null,
+    progressSequence:sequenced?p.progressSequence:null,
     profileId: p.profileId,
     contentKey: p.contentKey,
     mediaType: p.mediaType,
@@ -263,15 +268,15 @@ export function upsertProgress(p) {
   };
   row.completed = isCompleted(row.positionSeconds, row.durationSeconds);
 
-  db.prepare(
+  return db.prepare(
     `INSERT INTO progress
        (profile_id, content_key, media_type, tmdb_id, season, episode, title, subtitle, year,
         poster, backdrop, magnet, size_label, indexer, position_seconds, duration_seconds,
-        completed, updated_at)
+        completed, updated_at, progress_client, progress_sequence)
      VALUES
        (@profileId, @contentKey, @mediaType, @tmdbId, @season, @episode, @title, @subtitle, @year,
         @poster, @backdrop, @magnet, @sizeLabel, @indexer, @positionSeconds, @durationSeconds,
-        @completed, datetime('now'))
+        @completed, datetime('now'), @progressClient, @progressSequence)
      ON CONFLICT(profile_id, content_key) DO UPDATE SET
        title = excluded.title,
        subtitle = COALESCE(excluded.subtitle, progress.subtitle),
@@ -284,8 +289,13 @@ export function upsertProgress(p) {
        position_seconds = excluded.position_seconds,
        duration_seconds = excluded.duration_seconds,
        completed = excluded.completed,
-       updated_at = datetime('now')`
-  ).run(row);
+       updated_at = datetime('now'),
+       progress_client = excluded.progress_client,
+       progress_sequence = excluded.progress_sequence
+     WHERE excluded.progress_client IS NULL OR progress.progress_client IS NULL
+       OR excluded.progress_client <> progress.progress_client
+       OR excluded.progress_sequence > progress.progress_sequence`
+  ).run(row).changes > 0;
 }
 
 const PROGRESS_COLUMNS = `

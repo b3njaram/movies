@@ -23,7 +23,7 @@ test('native view is isolated, cancelable, and emits only identity-checked progr
     window:{contentView:{addChildView(){},removeChildView(){}},getContentBounds:()=>({width:800,height:600})},
     send:e=>events.push(e),authorize:()=>delay?new Promise(r=>resolveAuth=r):Promise.resolve(candidate('vidrift')),
     decode:(_event,_frame,_source,_target)=>JSON.parse(_event.data)});
-  const args={requestId:'request-one',spec,link:candidate('vidrift').link,profileId:'1'};
+  const args={requestId:'request-one',spec,link:candidate('vidrift').link,profileId:'1',resume:40};
   try{
     delay=true;const pending=controller.open(args);controller.close(args.requestId);resolveAuth(candidate('vidrift'));await pending;assert.equal(view,undefined);
     delay=false;await controller.open(args);
@@ -32,7 +32,12 @@ test('native view is isolated, cancelable, and emits only identity-checked progr
     controller.bounds({...args,bounds:{x:1,y:2,width:700,height:500},visible:true});assert.equal(view.visible,true);
     const w=view.webContents,event={sender:w,senderFrame:w.mainFrame},emit=(time)=>controller.message(event,JSON.stringify({event:'progress',time,duration:100}));
     controller.message({sender:{},senderFrame:w.mainFrame},JSON.stringify({event:'progress',time:3,duration:100}));
-    emit(4);emit(5);assert.ok(events.some(e=>e.type==='playing'));assert.ok(events.some(e=>e.type==='progress'&&e.verified&&e.position===5));
+    emit(4);emit(5);assert.ok(!events.some(e=>e.type==='progress'));
+    emit(40);emit(41);assert.ok(events.some(e=>e.type==='playing'));assert.ok(events.some(e=>e.type==='progress'&&e.verified&&e.position===41));
+    controller.message(event,JSON.stringify({event:'pause',time:41,duration:100}));
+    controller.message(event,JSON.stringify({event:'seeked',time:0,duration:100}));
+    assert.ok(events.some(e=>e.type==='progress'&&e.verified&&e.seeked&&e.paused&&e.position===0));
+    emit(1);assert.ok(events.some(e=>e.type==='progress'&&e.verified&&e.position===1));
     controller.message(event,JSON.stringify({event:'error'}));assert.ok(events.some(e=>e.type==='failure'));assert.equal(w.closed,true);
   }finally{controller.dispose();}
 });

@@ -663,6 +663,7 @@ app.get('/api/title/tv/:id/next', requireTmdb, withProfile, wrap(async (req, res
 
 // What should the "Play" button do for this title right now?
 app.get('/api/title/:type/:id/target', requireTmdb, withProfile, wrap(async (req, res) => {
+  res.setHeader('Cache-Control','no-store');
   const type = validType(req.params.type);
   if (!type) throw httpError(404, 'Unknown type');
   const id = Number(req.params.id);
@@ -1474,7 +1475,7 @@ app.post('/api/progress', withProfile, wrap(async (req, res) => {
   const b = req.body || {};
   if (!b.contentKey || !b.title || !b.mediaType) throw httpError(400, 'Missing progress fields.');
   if (req.profile.maxAge < 18) await enforceTitleRating(req.profile,b.mediaType,b.tmdbId);
-  upsertProgress({
+  const saved = upsertProgress({
     profileId: req.profile.id,
     contentKey: String(b.contentKey),
     mediaType: String(b.mediaType),
@@ -1491,9 +1492,11 @@ app.post('/api/progress', withProfile, wrap(async (req, res) => {
     indexer: b.indexer || null,
     positionSeconds: b.positionSeconds,
     durationSeconds: b.durationSeconds,
+    progressClient: b.progressClient,
+    progressSequence: b.progressSequence,
   });
   if (b.hash) touch(String(b.hash));
-  res.json({ saved: true });
+  res.json({ saved });
 }));
 
 app.get('/api/skip-markers',withProfile,(req,res)=>{
@@ -1507,6 +1510,7 @@ app.put('/api/skip-markers',withProfile,(req,res)=>{
 });
 
 app.get('/api/progress/get', withProfile, (req, res) => {
+  res.setHeader('Cache-Control','no-store');
   const row = getProgressByKey(req.profile.id, String(req.query.contentKey || ''));
   if (!row) return res.json({ positionSeconds: 0, durationSeconds: 0, completed: false });
   res.json({
@@ -1517,6 +1521,7 @@ app.get('/api/progress/get', withProfile, (req, res) => {
 });
 
 app.get('/api/progress/title', withProfile, wrap(async (req, res) => {
+  res.setHeader('Cache-Control','no-store');
   const type = validType(req.query.type);
   if (!type) throw httpError(400, 'Unknown type');
   await enforceTitleRating(req.profile,type,req.query.id);
@@ -1552,6 +1557,7 @@ function historyItem(r, extra = {}) {
 }
 
 app.get('/api/history', withProfile, wrap(async (req, res) => {
+  res.setHeader('Cache-Control','no-store');
   let rows = getRecentProgress(req.profile.id);
   if(req.profile.maxAge<18){
     const limited=await Promise.all(rows.slice(0,40).map(async row=>{

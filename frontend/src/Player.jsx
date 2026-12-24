@@ -4,6 +4,7 @@ import {castMedia} from './chromecast';
 import {saveOffline} from './Offline';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, BASE, getProfileId, sendBeaconJson } from './api';
+import {recordProgress,pendingProgress,acknowledgeProgress,resumePosition} from './watch-progress';
 import { useApp } from './context';
 import {
   BackIcon,
@@ -34,6 +35,19 @@ import { useLocale } from './locale';
 import { nearestInDirection } from './tv-spatial';
 import {localDeviceId,localDeviceName} from './device';
 import {decideStall} from './stall-recovery';
+
+async function loadWatchProgress(contentKey){
+  const pending=pendingProgress(getProfileId(),contentKey);
+  if(pending){
+    try{
+      const signal=typeof AbortSignal.timeout==='function'?AbortSignal.timeout(2500):undefined;
+      await api('/api/progress',{method:'POST',body:pending,keepalive:true,signal});
+      acknowledgeProgress(pending);
+    }catch{return pending;}
+  }
+  try{return await api(`/api/progress/get?contentKey=${encodeURIComponent(contentKey)}`,{cache:'no-store'});}
+  catch(error){if(pending)return pending;throw error;}
+}
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
@@ -163,6 +177,8 @@ export default function Player({ spec, onClose, onNext }) {
   const [previewAt,setPreviewAt]=useState(null);
   const [previewError,setPreviewError]=useState(false);
   const [skipMarkers,setSkipMarkers]=useState({introStart:null,introEnd:null,creditsStart:null});
+  const [introExpired,setIntroExpired]=useState(false);
+  const introBudget=useRef(10000);
   const [skipMenu,setSkipMenu]=useState(false);
   const [draftIntroStart,setDraftIntroStart]=useState(null);
   const [canCast,setCanCast]=useState(false);
@@ -255,6 +271,16 @@ export default function Player({ spec, onClose, onNext }) {
       .then(d=>alive&&setSkipMarkers(d.markers)).catch(()=>{});
     return()=>{alive=false;};
   },[contentKey,supportsMarkers,profile?.id]);
+  const introVisible=phase==='ready'&&!pickerOpen&&!introExpired&&skipMarkers.introStart!==null&&time>=skipMarkers.introStart-2&&time<skipMarkers.introEnd;
+  useEffect(()=>{
+    introBudget.current=10000;setIntroExpired(false);
+  },[contentKey,skipMarkers.introStart,skipMarkers.introEnd]);
+  useEffect(()=>{
+    if(!introVisible||!playing||buffering)return;
+    const since=performance.now();
+    const timer=setTimeout(()=>setIntroExpired(true),introBudget.current);
+    return()=>{clearTimeout(timer);introBudget.current=Math.max(0,introBudget.current-(performance.now()-since));};
+  },[introVisible,playing,buffering,contentKey,skipMarkers.introStart,skipMarkers.introEnd]);
   const writeMarkers=useCallback(async values=>{
     try {
       const d=await api('/api/skip-markers',{method:'PUT',body:{contentKey,markers:values}});
@@ -326,18 +352,19 @@ export default function Player({ spec, onClose, onNext }) {
   // Progress reporting
   // ---------------------------------------------------------------------
 
-  const reportNow = useCallback((beacon = false) => {
+  const reportNow = useCallback((beacon = false,explicitReset=false) => {
     const { t, d } = lastPos.current;
-    if (!canReport.current || !(d > 0) || !metaRef.current.contentKey) return;
-    const body = {
+    if ((!canReport.current||!(d>0))&&!(explicitReset&&t===0))return;
+    if(!metaRef.current.contentKey)return;
+    const body = recordProgress({
       ...metaRef.current,
       positionSeconds: t,
       durationSeconds: d,
       hash: streamRef.current?.hash,
       profileId: getProfileId(),
-    };
-    if (beacon) sendBeaconJson('/api/progress', body);
-    else api('/api/progress', { method: 'POST', body }).catch(() => {});
+    });
+    if (!beacon || !sendBeaconJson('/api/progress', body))
+      api('/api/progress', { method: 'POST', body, keepalive:true }).then(()=>acknowledgeProgress(body)).catch(() => {});
     // Cross-device presence is scoped to the active profile and expires after 5 minutes.
     const presence={deviceId:localDeviceId(),deviceName:localDeviceName(),contentKey:metaRef.current.contentKey,
       mediaType:metaRef.current.mediaType,tmdbId:metaRef.current.tmdbId,season:metaRef.current.season,
@@ -393,9 +420,12 @@ export default function Player({ spec, onClose, onNext }) {
 
   useEffect(() => {
     const onHide = () => reportNow(true);
+    const onVisibility=()=>{if(document.hidden)onHide();};
+    document.addEventListener('visibilitychange',onVisibility);
     window.addEventListener('pagehide', onHide);
     return () => {
       window.removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange',onVisibility);
       reportNow();
     };
   }, [reportNow]);
@@ -462,14 +492,16 @@ export default function Player({ spec, onClose, onNext }) {
       const recoveryPosition = recoveryPositionRef.current;
       recoveryPositionRef.current = null;
       resumeAtRef.current = 0;
+      lastPos.current={t:0,d:0};
       if (recoveryPosition != null) resumeAtRef.current = recoveryPosition;
       else if (!spec.startOver && contentKey) {
         try {
-          const p = await api(`/api/progress/get?contentKey=${encodeURIComponent(contentKey)}`);
+          const p = await loadWatchProgress(contentKey);
           if (cancelled) return;
-          resumeAtRef.current = Math.max(Number(spec.resumeAt)||0,p.positionSeconds||0);
+          resumeAtRef.current = spec.handoff ? Number(spec.resumeAt)||0 : resumePosition(p);
+          lastPos.current={t:resumeAtRef.current,d:Number(p.durationSeconds)||0};
         } catch {
-          /* start from the beginning */
+          resumeAtRef.current = Math.max(0,Number(spec.resumeAt)||0);
         }
       }
 
@@ -696,9 +728,10 @@ export default function Player({ spec, onClose, onNext }) {
       currentLinkRef.current = result.link;
       if (!contentKey && recoveryPosition == null) {
         try {
-          const p = await api(`/api/progress/get?contentKey=${encodeURIComponent(data.contentKey)}`);
+          const p = await loadWatchProgress(data.contentKey);
           if (cancelled) return;
-          resumeAtRef.current = p.positionSeconds || 0;
+          resumeAtRef.current = resumePosition(p);
+          lastPos.current={t:resumeAtRef.current,d:Number(p.durationSeconds)||0};
         } catch {
           /* ignore */
         }
@@ -841,7 +874,7 @@ export default function Player({ spec, onClose, onNext }) {
         const v=videoRef.current;
         const at=isWebSource(streamRef.current)
           ?(canReport.current?lastPos.current.t:resumeAtRef.current)
-          :(!resumedRef.current||seekingRef.current)?resumeAtRef.current:
+          :(!resumedRef.current||seekingRef.current)?(canReport.current?lastPos.current.t:resumeAtRef.current):
             Number.isFinite(v?.currentTime)?v.currentTime:lastPos.current.t;
         recoveryPositionRef.current=at;
         lastPos.current={t:at,d:durRef.current};
@@ -896,7 +929,7 @@ export default function Player({ spec, onClose, onNext }) {
       if (outcome === 'none') return;
       // Preserve the pending resume target if metadata or the initial seek never completed.
       const at = (!resumedRef.current || seekingRef.current)
-        ? resumeAtRef.current
+        ? (canReport.current?lastPos.current.t:resumeAtRef.current)
         : Math.max(0,baseRef.current+(Number(v.currentTime)||0));
       resumeAtRef.current=at;
       lastPos.current={t:at,d:durRef.current};
@@ -1043,8 +1076,12 @@ export default function Player({ spec, onClose, onNext }) {
     if (!v) return;
     const total = durRef.current || Infinity;
     const t = Math.max(0, Math.min(total - 1, target));
+    const d=(fixOnRef.current||convertRef.current)?durRef.current:v.duration;
+    if (!Number.isFinite(d)||d<=0||!resumedRef.current) return;
+    const saveSeek=()=>{canReport.current=true;lastPos.current={t,d};setTime(t);reportNow();};
     if (!fixOnRef.current && !convertRef.current) {
       v.currentTime = t;
+      saveSeek();
       return;
     }
     const rel = t - baseRef.current;
@@ -1053,14 +1090,16 @@ export default function Player({ spec, onClose, onNext }) {
     for (let i = 0; i < b.length; i++) if (rel >= b.start(i) - 0.1 && rel <= b.end(i) - 1) inBuffer = true;
     if (inBuffer) {
       v.currentTime = rel;
+      saveSeek();
     } else {
       setBuffering(true);
       setTime(t);
-      lastPos.current = { t, d: durRef.current };
+      seekingRef.current=true;saveSeek();
       if(convertRef.current)setConvertOffset(Math.floor(t));
       else setFixOffset(Math.floor(t));
+      setMediaReload(n=>n+1);
     }
-  }, []);
+  }, [reportNow]);
 
   // Watch parties synchronize time and pause/play state, not media URLs or
   // authentication. Every participant resolves and streams their own source.
@@ -1319,7 +1358,9 @@ export default function Player({ spec, onClose, onNext }) {
 
   const onLoadedMetadata = (e) => {
     const v = e.currentTarget;
+    if(videoRef.current!==v)return;
     if (!fixOnRef.current && !convertRef.current) setDuration(v.duration);
+    else seekingRef.current=false;
     const r = resumeAtRef.current;
     if (!resumedRef.current && !fixOnRef.current && !convertRef.current && r > 0.25 && Number.isFinite(v.duration) && r < v.duration - 0.25) {
       seekingRef.current = true;
@@ -1339,6 +1380,7 @@ export default function Player({ spec, onClose, onNext }) {
 
   const onTimeUpdate = (e) => {
     const v = e.currentTarget;
+    if(videoRef.current!==v)return;
     const base = baseRef.current;
     const abs = base + v.currentTime;
 
@@ -1357,7 +1399,7 @@ export default function Player({ spec, onClose, onNext }) {
     } else if (abs < lastAbsRef.current - 1) {
       lastAbsRef.current = abs;
     }
-    if (!resumedRef.current || seekingRef.current) return;
+    if (!resumedRef.current || seekingRef.current || v.seeking) return;
     setTime(abs);
     const d = (fixOnRef.current || convertRef.current) ? durRef.current : Number.isFinite(v.duration) ? v.duration : 0;
     lastPos.current = { t: abs, d };
@@ -1392,7 +1434,7 @@ export default function Player({ spec, onClose, onNext }) {
         const info=fixInfo||await api(`/api/audiofix/probe?${s.localId?`libraryId=${s.localId}`:`hash=${s.hash}&index=${s.fileIndex}`}`);
         if(streamRef.current!==s)return;
         setFixInfo(info);if(info.duration)setDuration(info.duration);
-        if(info.canFix){setFixTrack(info.defaultTrack??0);setFixOffset(Math.floor(Math.max(resumeAtRef.current,lastPos.current.t||0)));resumedRef.current=true;setFixOn(true);return;}
+        if(info.canFix){setFixTrack(info.defaultTrack??0);setFixOffset(Math.floor((canReport.current?lastPos.current.t:resumeAtRef.current)));resumedRef.current=true;setFixOn(true);return;}
       }catch(e){if(streamRef.current!==s)return;notify(`Media repair unavailable: ${e.message}`);}
     }
     if (failCurrent('Your browser could not decode this file')) return; // moved on to the next source
@@ -1513,20 +1555,28 @@ export default function Player({ spec, onClose, onNext }) {
       }
     };
     return <div ref={wrapRef} className="sh-player fixed inset-0 z-[200] bg-black text-white">
-      {React.createElement(window.streamHubDesktop?.version?NativeWebPlayer:EmbeddedWebPlayer,{key:stream.link,source:stream,spec,suspended:pickerOpen,
+      {React.createElement(window.streamHubDesktop?.version?NativeWebPlayer:EmbeddedWebPlayer,{key:stream.link+':'+mediaReload,source:stream,spec,suspended:pickerOpen,
         resumeAt:resumeAtRef.current,automatic:Boolean(stream.autoEligible&&!forced),
+        onRestart:()=>{
+          resumeAtRef.current=0;lastPos.current={t:0,d:lastPos.current.d||durRef.current||0};
+          reportNow(false,true);canReport.current=false;setTime(0);setPlaying(false);setMediaReload(n=>n+1);
+        },
         onBack:finish,onSources:()=>{setSavePicker(false);setPickerOpen(v=>!v);},
         onSave:()=>{setSavePicker(true);setPickerOpen(true);},
         onTorrent:()=>switchExternal('Switched to torrent playback.',true),
         onFail:reason=>switchExternal(reason),
-        onProgress:(pos,d,paused,verified)=>{
+        onProgress:(pos,d,paused,verified,seeked=false)=>{
           const link=currentLinkRef.current;
           if(!playedRef.current&&link){
             playedRef.current=true;externalWindowRef.current=null;markAttempt(link,{status:'playing',reason:''});
             setNowPlaying(link);rememberSuccessfulSource(contentKey,stream.title);
           }
           resumedRef.current=true;setPlaying(!paused);
-          if(verified){canReport.current=true;lastPos.current={t:pos,d};setDuration(d);setTime(pos);if(paused)reportNow();}
+          if(verified){
+            const immediate=!canReport.current||seeked||pos<lastPos.current.t-.5||pos>lastPos.current.t+10;
+            canReport.current=true;lastPos.current={t:pos,d};setDuration(d);setTime(pos);
+            if(immediate||paused)reportNow();
+          }
         },
         onFinished:d=>{lastPos.current={t:d,d};reportNow();if(nextEp)onNext(nextEp);else onClose();}})}
       {pickerOpen&&<SourcesDrawer spec={spec} attempts={attempts} preloaded={searched} httpStatus={httpStatus}
@@ -1578,10 +1628,19 @@ export default function Player({ spec, onClose, onNext }) {
           }}
           onTimeUpdate={onTimeUpdate}
           onPlay={() => {playIntentRef.current=true;setPlaying(true);}}
-          onPlaying={() => {
+          onPlaying={(e) => {
+            const v=e.currentTarget;
+            if(videoRef.current!==v)return;
+            if(resumedRef.current&&!seekingRef.current&&!v.seeking){
+              const d=(fixOnRef.current||convertRef.current)?durRef.current:v.duration;
+              if(Number.isFinite(d)&&d>0){
+                const first=!canReport.current;
+                canReport.current=true;lastPos.current={t:baseRef.current+v.currentTime,d};
+                if(first)reportNow();
+              }
+            }
             if(isHttpSource(stream)){
               setPlaying(true);setBuffering(false);
-              if(!seekingRef.current)canReport.current=true;
               return;
             }
             if (!playedRef.current && !softRetryRef.current) lastAdvanceRef.current=Date.now();
@@ -1593,7 +1652,6 @@ export default function Player({ spec, onClose, onNext }) {
             playedRef.current = true;
             setPlaying(true);
             setBuffering(false);
-            if (!seekingRef.current) canReport.current = true;
           }}
           onPause={(e) => {
             const v=e.currentTarget;
@@ -1606,12 +1664,29 @@ export default function Player({ spec, onClose, onNext }) {
             setPlaying(false);
             reportNow();
           }}
-          onSeeking={() => {setBuffering(true);lastAdvanceRef.current=Date.now();}}
+          onSeeking={(e) => {
+            const v=e.currentTarget;
+            if(videoRef.current!==v)return;
+            setBuffering(true);lastAdvanceRef.current=Date.now();
+            const d=(fixOnRef.current||convertRef.current)?durRef.current:v.duration;
+            // Native video controls can seek while paused. Save the target
+            // before seeked, in case the viewer refreshes while buffering.
+            if(resumedRef.current&&!seekingRef.current&&Number.isFinite(d)&&d>0){
+              const pos=baseRef.current+v.currentTime;
+              canReport.current=true;lastPos.current={t:pos,d};setTime(pos);reportNow();
+            }
+          }}
           onSeeked={(e) => {
+            const v=e.currentTarget;
+            if(videoRef.current!==v||!resumedRef.current)return;
             seekingRef.current = false;
-            lastAbsRef.current=baseRef.current+e.currentTarget.currentTime;
+            const pos=baseRef.current+v.currentTime;
+            lastAbsRef.current=pos;
             setBuffering(false);
-            if (!videoRef.current?.paused) canReport.current = true;
+            const d=(fixOnRef.current||convertRef.current)?durRef.current:v.duration;
+            if(Number.isFinite(d)&&d>0){
+              canReport.current=true;lastPos.current={t:pos,d};setTime(pos);reportNow();
+            }
           }}
           onWaiting={() => setBuffering(true)}
           onCanPlay={() => {if(!playIntentRef.current || !softRetryRef.current)setBuffering(false);}}
@@ -1826,8 +1901,8 @@ export default function Player({ spec, onClose, onNext }) {
       )}
 
       {/* User-saved intro/credits markers (one movie or episode, per profile). */}
-      {phase==='ready' && !pickerOpen && skipMarkers.introStart!==null && time>=skipMarkers.introStart-2 && time<skipMarkers.introEnd && (
-        <button onClick={()=>seekTo(skipMarkers.introEnd)} className="absolute bottom-32 right-[4%] z-30 rounded border border-white/60 bg-black/80 px-5 py-3 font-semibold backdrop-blur hover:bg-white hover:text-black">{t('Skip Intro')} ›</button>
+      {introVisible && (
+        <button onClick={()=>{setIntroExpired(true);seekTo(skipMarkers.introEnd);}} className="absolute bottom-32 right-[4%] z-30 rounded border border-white/60 bg-black/80 px-5 py-3 font-semibold backdrop-blur hover:bg-white hover:text-black">{t('Skip Intro')} ›</button>
       )}
       {phase==='ready' && !pickerOpen && skipMarkers.creditsStart!==null && time>=skipMarkers.creditsStart && (
         <button onClick={()=>nextEp?goNext():seekTo(Math.max(0,safeDuration-1))} className="absolute bottom-32 right-[4%] z-30 rounded border border-white/60 bg-black/80 px-5 py-3 font-semibold backdrop-blur hover:bg-white hover:text-black">{t('Skip Credits')} ›</button>

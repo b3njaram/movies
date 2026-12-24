@@ -1,7 +1,7 @@
 {
   "name":"streamhub-electron",
   "productName":"StreamHub Desktop",
-  "version":"0.1.6",
+  "version":"0.1.7",
   "private":true,
   "author":{"name":"JobbiSoft","email":"80490806+b3njaram@users.noreply.github.com"},
   "description":"Independent Electron edition of StreamHub",

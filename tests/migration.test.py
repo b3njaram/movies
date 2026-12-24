@@ -25,6 +25,8 @@ columns = [
   "ALTER TABLE profiles ADD COLUMN pin_hash TEXT",
   "ALTER TABLE profiles ADD COLUMN pin_version INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE profiles ADD COLUMN max_age INTEGER",
+  "ALTER TABLE progress ADD COLUMN progress_client TEXT",
+  "ALTER TABLE progress ADD COLUMN progress_sequence INTEGER",
 ]
 for ddl in columns: assert ddl in src; legacy.execute(ddl)
 legacy.execute('UPDATE users SET is_admin = 1 WHERE id = (SELECT id FROM users ORDER BY id LIMIT 1)')

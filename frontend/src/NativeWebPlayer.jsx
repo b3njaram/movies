@@ -3,7 +3,7 @@ import {useLocale} from './locale';
 import {getProfileId} from './api';
 
 // The actual provider occupies a native Electron view, not an iframe in the UI.
-export default function NativeWebPlayer({source,spec,resumeAt,onProgress,onFail,onFinished,onBack,onSources,onTorrent,onSave,automatic,suspended}){
+export default function NativeWebPlayer({source,spec,resumeAt,onProgress,onFail,onFinished,onBack,onSources,onTorrent,onSave,onRestart,automatic,suspended}){
   const {t}=useLocale(),host=useRef(null),callbacks=useRef(null),hidden=useRef(suspended),active=useRef(null);
   callbacks.current={onProgress,onFail,onFinished};hidden.current=suspended;
   const [started,setStarted]=useState(false);
@@ -20,7 +20,7 @@ export default function NativeWebPlayer({source,spec,resumeAt,onProgress,onFail,
       if(closed||e.requestId!==id)return;
       if(e.type==='failure')fail(e.reason);
       else if(e.type==='playing')setStarted(true);
-      else if(e.type==='progress')callbacks.current.onProgress(e.position,e.duration,e.paused,e.verified===true);
+      else if(e.type==='progress')callbacks.current.onProgress(e.position,e.duration,e.paused,e.verified===true,e.seeked===true);
       else if(e.type==='ended'){closed=true;callbacks.current.onFinished(e.duration);}
     });
     const observer=new ResizeObserver(place);observer.observe(host.current);
@@ -37,6 +37,7 @@ export default function NativeWebPlayer({source,spec,resumeAt,onProgress,onFail,
       <button className="rounded border border-white/30 px-3 py-2" onClick={onBack}>{t('Go back')}</button>
       <div className="min-w-0 flex-1"><p className="truncate font-semibold">{spec.title}</p><p className="text-xs text-white/60">{source.title} · {t('External web player')}</p></div>
       <button className="rounded border border-white/30 px-3 py-2" onClick={onSources}>{t('Sources')}</button>
+      <button className="rounded border border-white/30 px-3 py-2" onClick={onRestart}>{t('Start over')}</button>
       <button className="rounded border border-white/30 px-3 py-2" onClick={onSave}>{t('Save to server')}</button>
       <button className="rounded bg-white px-3 py-2 font-semibold text-black" onClick={onTorrent}>{t('Use torrent instead')}</button>
     </header>

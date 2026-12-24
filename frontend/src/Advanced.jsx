@@ -20,7 +20,7 @@ export function HandoffPanel({onPlay,compact=false}){
       const d=await api('/api/playback/claim',{method:'POST',body:{sourceDevice:item.deviceId,targetDevice:localDeviceId()}});
       onPlay({type:d.session.type,tmdbId:d.session.tmdbId,title:d.session.title,season:d.session.season,episode:d.session.episode,
         magnet:d.session.magnet,poster:d.session.poster,year:d.session.year,contentKey:d.session.contentKey,
-        resumeAt:d.session.positionSeconds});
+        handoff:true,resumeAt:d.session.positionSeconds});
       notify(t('Continuing on this device.'));
     }catch(e){notify(e.message);}finally{setBusy(null);}
   };

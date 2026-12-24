@@ -46,6 +46,20 @@ test('signed casting Range, push ownership, and auth guard', {timeout:45000},asy
   assert.equal((await fetch(base+'/api/push/public-key')).status,401);
   assert.equal((await fetch(base+'/api/cast/media/media/1?token=bogus')).status,403);
   const alice=await account('alice'),bob=await account('bob');
+  // The later rewind wins, even if an earlier playback POST arrives last.
+  const progress={contentKey:'movie:987',mediaType:'movie',tmdbId:987,title:'Progress fixture',durationSeconds:7200,progressClient:'fixture-session-123'};
+  const write=async(positionSeconds,progressSequence)=>alice.json('/api/progress','POST',{...progress,positionSeconds,progressSequence},alice.p);
+  assert.equal((await write(1800,1)).data.saved,true);
+  assert.equal((await write(0,2)).data.saved,true);
+  assert.equal((await write(1800,1)).data.saved,false);
+  const progressPath='/api/progress/get?contentKey=movie%3A987';
+  const rewind=await alice.raw(progressPath,'GET',null,alice.p);
+  assert.equal(rewind.headers.get('cache-control'),'no-store');
+  assert.equal((await rewind.json()).positionSeconds,0);
+  assert.equal((await bob.json(progressPath,'GET',null,bob.p)).data.durationSeconds,0);
+  assert.equal((await alice.json('/api/progress','POST',{...progress,progressClient:null,positionSeconds:12},alice.p)).data.saved,true);
+  assert.equal((await alice.json(progressPath,'GET',null,alice.p)).data.positionSeconds,12);
+
    const shared=await bob.json('/api/library?contentKey=movie:123','GET',null,bob.p);
    assert.equal(shared.status,200);
    assert.equal(shared.data.items[0].id,jobId);

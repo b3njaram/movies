@@ -51,12 +51,25 @@ def run():
                 if os.environ.get("HYBRID_SCENARIO") and name!=os.environ["HYBRID_SCENARIO"]:return
                 page=browser.new_page()
                 calls=[];errors=[];stream_links=[]
+                saved_position=16 if name in ("native-rewind-persist","web-rewind-persist") else 4
+                progress_writes=[]
+                reject_rewind=name=="native-rewind-persist"
                 page.on("pageerror",lambda e:errors.append(str(e)))
                 def mock(route):
+                    nonlocal saved_position
                     path=urlparse(route.request.url).path
                     calls.append(path)
                     def send(data):route.fulfill(json=data)
-                    if path=="/api/progress/get":send({"positionSeconds":4})
+                    if path=="/api/progress/get":send({"positionSeconds":saved_position,"durationSeconds":30})
+                    elif path=="/api/progress":
+                        data=route.request.post_data_json
+                        pos=data["positionSeconds"]
+                        progress_writes.append(pos)
+                        if reject_rewind and pos<2:
+                            route.abort("failed")
+                            return
+                        saved_position=pos
+                        send({"saved":True})
                     elif path=="/api/library/match":send({"item":{"id":1,"fileName":"movie.mp4"} if saved else None})
                     elif path=="/api/library/stream/1":route.fulfill(status=302,headers={"Location":media+"/movie.mp4"})
                     elif path=="/api/sources/http":send({"results":sources,"configured":1,"skipped":[]})
@@ -71,7 +84,7 @@ def run():
                     elif path=="/api/library/compatible/1":send({"status":"failed","error":"Cache full"})
                     elif path=="/api/audiofix/stream":route.fulfill(status=302,headers={"Location":media+"/movie.mp4"})
                     elif path=="/api/subtitles":send({"subtitles":[]})
-                    elif path=="/api/skip-markers":send({"markers":{"introStart":None,"introEnd":None,"creditsStart":None}})
+                    elif path=="/api/skip-markers":send({"markers":{"introStart":0 if name=="intro-timeout" else None,"introEnd":29 if name=="intro-timeout" else None,"creditsStart":None}})
                     else:send({})
                 page.route("**/api/**",mock)
                 page.route("**/missing.m3u8",lambda route:route.fulfill(status=404,body="missing"))
@@ -130,7 +143,30 @@ def run():
                     frame=next(f for f in page.frames if f.url.startswith(web_origin+"/"))
                     web_position=frame.evaluate("pos")
                     assert web_position>=4,web_position
-                    if name=="web-save-and-reload":
+                    if name=="web-rewind-persist":
+                        assert web_position>=16,web_position
+                        frame.evaluate("active=false;pos=0;parent.postMessage({type:'vidrift:paused',tmdbId:12,mediaType:'movie',currentTime:0,duration:30},'*')")
+                        for _ in range(30):
+                            if saved_position==0:break
+                            page.wait_for_timeout(100)
+                        assert saved_position==0,progress_writes
+                        page.reload()
+                        iframe.wait_for(timeout=10000)
+                        page.get_by_text("External playback is controlled by the provider.",exact=True).wait_for(timeout=15000)
+                        frame=next(f for f in page.frames if f.url.startswith(web_origin+"/"))
+                        assert frame.evaluate("pos")<10,progress_writes
+                        # Explicit restart persists zero even for a player that
+                        # cannot emit identity-bearing progress.
+                        page.get_by_role("button",name="Start over",exact=True).click()
+                        for _ in range(30):
+                            if 0 in progress_writes[-2:]:break
+                            page.wait_for_timeout(100)
+                        assert 0 in progress_writes[-2:],progress_writes
+                        assert not errors,errors
+                        print("PASS web-rewind-persist: verified rewind and explicit restart saved")
+                        page.close()
+                        return
+                    elif name=="web-save-and-reload":
                         page.get_by_role("button",name="Save to server",exact=True).click()
                         page.get_by_text("Choose a downloadable source to save this title.",exact=False).wait_for()
                         page.get_by_role("complementary",name="Sources").get_by_role("button",name="Save to server",exact=True).first.wait_for(timeout=15000)
@@ -147,6 +183,38 @@ def run():
 
                 page.wait_for_function("() => {const v=document.querySelector('video');return v&&v.currentTime>5&&v.videoWidth>0&&!v.paused}",timeout=30000)
                 assert not errors, errors
+                if name=="native-rewind-persist":
+                    video=page.locator("video")
+                    assert video.evaluate("(v)=>v.currentTime")>=16
+                    video.evaluate("(v)=>{v.pause();v.currentTime=0}")
+                    page.wait_for_function("()=>{const v=document.querySelector('video');return v.paused&&!v.seeking&&v.currentTime<.1}")
+                    for _ in range(30):
+                        if 0 in progress_writes:break
+                        page.wait_for_timeout(100)
+                    assert 0 in progress_writes,progress_writes
+                    assert saved_position>=16,(saved_position,progress_writes)
+                    reject_rewind=False
+                    page.reload()
+                    page.wait_for_function("()=>{const v=document.querySelector('video');return v&&v.videoWidth>0&&!v.paused&&v.currentTime>.1&&v.currentTime<3}",timeout=15000)
+                    assert saved_position<3,progress_writes
+                    print("PASS native-rewind-persist: paused seek, rejected write, retry on reload at zero")
+                    page.close()
+                    return
+                if name=="intro-timeout":
+                    skip=page.get_by_role("button",name="Skip Intro",exact=False)
+                    skip.wait_for(timeout=5000)
+                    page.locator("video").evaluate("(v)=>v.pause()")
+                    page.wait_for_timeout(2500)
+                    assert skip.is_visible(),"Intro button expired while paused"
+                    page.locator("video").evaluate("(v)=>v.play()")
+                    skip.wait_for(state="hidden",timeout=14000)
+                    assert page.locator("video").evaluate("(v)=>v.currentTime")<28
+                    page.locator("video").evaluate("(v)=>v.currentTime=0")
+                    page.wait_for_timeout(500)
+                    assert not skip.is_visible(),"Intro button returned after rewind"
+                    print("PASS intro-timeout: ten playing seconds, no reappearance after rewind")
+                    page.close()
+                    return
                 if saved:
                     assert "/api/sources/http" not in calls and "/api/stream" not in calls,calls
                     if cache_failure:assert "/api/library/compatible/1" in calls and "/api/audiofix/stream" in calls,calls
@@ -177,6 +245,8 @@ def run():
             def source(n,url):
                 return {"id":"http:"+n,"link":"http:"+n,"kind":"http","format":"hls","contentKey":"movie:12","streamUrl":url,"title":n,"indexer":"Fixture","score":100}
             scenario("saved",[],saved=True)
+            scenario("native-rewind-persist",[],saved=True)
+            scenario("intro-timeout",[],saved=True)
             scenario("saved-cache-failure",[],saved=True,cache_failure=True)
             scenario("tv-resume-ranks-exact-first",[],tv=True)
             scenario("HLS-first",[source("HLS",media+"/movie.m3u8")])
@@ -186,6 +256,7 @@ def run():
                      "id":"web:vidrift:movie:12","link":"web:vidrift:movie:12","streamUrl":"https://embed.vidrift.net/embed/movie/12",
                      "contentKey":"movie:12","title":"Mock web","indexer":"Mock web","score":100}
             scenario("web-error-fallback",[mockweb],web=True)
+            scenario("web-rewind-persist",[mockweb],web=True)
             scenario("web-save-and-reload",[mockweb],web=True)
             scenario("web-manual-fallback",[mockweb],web=True)
             for provider,origin in [

@@ -4,7 +4,7 @@ import {decodeWebMessage,resumeMessage,webUrl,externalStartupMs} from './web-pla
 
 // The embedded provider retains its own UI and media stack. StreamHub
 // observes only its documented, source-validated postMessage events.
-export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFail,onFinished,onBack,onSources,onTorrent,onSave,automatic}){
+export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFail,onFinished,onBack,onSources,onTorrent,onSave,onRestart,automatic}){
   const {t}=useLocale();
   const frame=useRef(null);
   const callbacks=useRef(null);
@@ -16,7 +16,7 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
   useEffect(()=>{
     setStarted(false);setMessage('');
     if(!origin){callbacks.current.onFail('Invalid web player.');return;}
-    const state={lastAdvance:Date.now(),navigationAt:0,loads:0,lastPosition:null,duration:0,started:false,paused:false,closed:false,resumeSent:false,resuming:resumeAt>0&&source.protocol!=='none'};
+    const state={lastAdvance:Date.now(),navigationAt:0,loads:0,lastPosition:null,duration:0,started:false,paused:false,closed:false,resumeSent:false,resuming:resumeAt>0&&source.protocol!=='none',verifiedResume:resumeAt<=0||source.protocol==='none',verifiedPosition:null};
     tracker.current=state;
     const stop=reason=>{
       if(state.closed)return;
@@ -62,6 +62,12 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
         state.resuming=false;
         state.lastPosition=time;
       }
+      if(!unverifiedTitle&&!state.verifiedResume){
+        if(time<resumeAt-3)return;
+        state.verifiedResume=true;
+      }
+      const seeked=event==='seeked'||(!unverifiedTitle&&state.verifiedPosition!==null&&time<state.verifiedPosition-.5);
+      if(!unverifiedTitle)state.verifiedPosition=time;
       if(event==='pause'){state.paused=true;}
       if(event==='play'||event==='progress'){state.paused=false;}
       if(event==='seeked'){
@@ -75,7 +81,7 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
         state.lastPosition=time;
       }
       if(state.started&&state.duration>0&&Number.isFinite(time)){
-        callbacks.current.onProgress(time,state.duration,state.paused,!unverifiedTitle);
+        callbacks.current.onProgress(time,state.duration,state.paused,!unverifiedTitle,seeked);
       }
     };
     const timer=setInterval(()=>{
@@ -95,6 +101,7 @@ export default function EmbeddedWebPlayer({source,spec,resumeAt,onProgress,onFai
       <button className="rounded border border-white/30 px-3 py-2" onClick={onBack}>{t('Go back')}</button>
       <div className="min-w-0 flex-1"><p className="truncate font-semibold">{spec.title}</p><p className="text-xs text-white/60">{source.title} · {t('External web player')}</p></div>
       <button className="rounded border border-white/30 px-3 py-2" onClick={onSources}>{t('Sources')}</button>
+      <button className="rounded border border-white/30 px-3 py-2" onClick={onRestart}>{t('Start over')}</button>
       <button className="rounded border border-white/30 px-3 py-2" onClick={onSave}>{t('Save to server')}</button>
       <button className="rounded bg-white px-3 py-2 font-semibold text-black" onClick={onTorrent}>{t('Use torrent instead')}</button>
     </header>
